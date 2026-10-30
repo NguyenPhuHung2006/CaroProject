@@ -1,0 +1,708 @@
+from __future__ import annotations
+
+from concurrent.futures import Future, ThreadPoolExecutor
+from copy import deepcopy
+from datetime import datetime
+import time
+
+import pygame
+
+from core.agent_registry import AgentRegistry
+from core.exporter import save_game, save_simulation
+from core.game_state import GameState
+from ui.widgets import Button, draw_panel, draw_text, relative_rect, ui_metrics
+
+
+class GameScreen:
+    """Responsive game UI supporting human games and bot-vs-bot simulations."""
+
+    def __init__(self, surface, fonts, registry: AgentRegistry, config: dict,
+                 on_exit, on_restart):
+        self.surface = surface
+        self.fonts = fonts
+        self.registry = registry
+        self.config = config
+        self.on_exit = on_exit
+        self.on_restart = on_restart
+        self.palette = {
+            "bg": (18, 23, 34), "panel": (29, 37, 53), "text": (237, 241, 248),
+            "muted": (151, 164, 184), "border": (65, 80, 105),
+            "accent": (92, 163, 255), "board": (213, 181, 129),
+            "grid": (91, 67, 44), "p1": (205, 75, 82), "p2": (59, 145, 218),
+            "green": (45, 145, 112), "warning": (220, 165, 65),
+        }
+        self.simulation = bool(config.get("simulation", False))
+        self.num_games = max(1, int(config.get("num_games", 1))) if self.simulation else 1
+        self.completed_games = 0
+        self.matches: list[dict] = []
+        self.scores = {
+            "1": {"wins": 0, "losses": 0, "ties": 0},
+            "2": {"wins": 0, "losses": 0, "ties": 0},
+        }
+        self.simulation_finished = False
+        self.simulation_finalized = False
+        self.simulation_saved_path = None
+        self.match_number = 1
+        self.next_match_at: float | None = None
+        self.next_move_at = 0.0
+        self.details_open = False
+        self.ai_error: str | None = None
+        self.notice = ""
+        self.pending: Future | None = None
+        self.pending_player: int | None = None
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="caro-agent")
+        self._closed = False
+
+        self.agent_specs = {
+            player: registry.get(config["players"][player]["agent_key"])
+            for player in (1, 2)
+        }
+        self.restart_button = Button(text="RESTART", callback=self._restart,
+                                     fill=(54, 75, 105), hover=(72, 98, 137))
+        self.exit_button = Button(text="EXIT", callback=self._exit,
+                                  fill=(75, 83, 99), hover=(100, 110, 128))
+        self.save_button = Button(text="SAVE TXT", callback=self._save,
+                                  fill=self.palette["green"], hover=(58, 170, 132))
+        self.details_button = Button(text="AGENT DETAILS", callback=self._toggle_details,
+                                     fill=(38, 54, 77), hover=(49, 69, 98))
+        self.layout()
+        self._start_match()
+
+    def set_surface(self, surface):
+        self.surface = surface
+        self.layout()
+
+    def layout(self):
+        width, height = self.surface.get_size()
+        self.metrics = ui_metrics(self.surface)
+        self.restart_button.font_size = self.metrics["small"]
+        self.exit_button.font_size = self.metrics["small"]
+        self.save_button.font_size = self.metrics["small"]
+        self.details_button.font_size = self.metrics["tiny"]
+        for button in (self.restart_button, self.exit_button, self.save_button,
+                       self.details_button):
+            button.radius = self.metrics["radius"]
+
+        # The board is always a square fitted inside a window-relative region.
+        board_region = relative_rect(self.surface, 0.025, 0.19, 0.635, 0.68)
+        board_size = max(1, min(round(board_region.width * 0.98),
+                                round(board_region.height * 0.98)))
+        self.board_rect = pygame.Rect(0, 0, board_size, board_size)
+        self.board_rect.center = board_region.center
+        self.side_rect = relative_rect(self.surface, 0.685, 0.19, 0.29, 0.68)
+
+        button_y = 0.895
+        button_w = 0.13
+        button_h = 0.075
+        button_gap = 0.018
+        start_x = 0.975 - (3 * button_w + 2 * button_gap)
+        self.restart_button.rect = relative_rect(self.surface, start_x, button_y,
+                                                 button_w, button_h)
+        self.exit_button.rect = relative_rect(self.surface, start_x + button_w + button_gap,
+                                              button_y, button_w, button_h)
+        self.save_button.rect = relative_rect(self.surface,
+                                              start_x + 2 * (button_w + button_gap),
+                                              button_y, button_w, button_h)
+        detail_x = self.side_rect.x + round(self.side_rect.width * 0.60)
+        self.details_button.rect = pygame.Rect(
+            detail_x,
+            self.side_rect.y + round(self.side_rect.height * 0.035),
+            round(self.side_rect.width * 0.36),
+            round(self.side_rect.height * 0.075),
+        )
+        self.details_modal_rect = relative_rect(self.surface, 0.17, 0.12, 0.66, 0.76)
+
+    def _start_match(self):
+        self.state = GameState(self.config["board_size"], self.config["win_length"])
+        self.agents = {
+            player: self.registry.create(
+                self.config["players"][player]["agent_key"],
+                self.config["players"][player]["parameters"],
+            )
+            for player in (1, 2)
+        }
+        self.agent_stats = {
+            player: {
+                "turns": 0,
+                "total_time_decide": 0.0,
+                "last_time_decide": None,
+                "last_stats": {},
+                "last_move": None,
+            }
+            for player in (1, 2)
+        }
+        self.match_started_at = datetime.now().isoformat(timespec="seconds")
+        self.match_recorded = False
+        self.ai_error = None
+        self.pending = None
+        self.pending_player = None
+        self.next_move_at = time.monotonic() + (0.20 if self.simulation else 0.0)
+        self.status = self._turn_status()
+
+    def _turn_status(self):
+        player = self.state.current_player
+        spec = self.agent_specs[player]
+        if self.simulation:
+            return f"MATCH {self.match_number}/{self.num_games}  |  {spec.name}'s turn"
+        return f"Player {player} ({spec.name}) to move"
+
+    def close(self):
+        if not self._closed:
+            self.executor.shutdown(wait=False, cancel_futures=True)
+            self._closed = True
+
+    def handle_application_exit(self):
+        """Called when the window is closed with the window-manager control."""
+        if self.simulation and not self.simulation_finalized:
+            self._save_simulation_snapshot("interrupted (window closed)", include_current=True)
+            self.simulation_finalized = True
+
+    def _restart(self):
+        if self.simulation and not self.simulation_finalized:
+            self._save_simulation_snapshot("interrupted (returned to setup)", include_current=True)
+            self.simulation_finalized = True
+        self.close()
+        self.on_restart()
+
+    def _exit(self):
+        if self.simulation and not self.simulation_finalized:
+            self._save_simulation_snapshot("interrupted (user exited)", include_current=True)
+            self.simulation_finalized = True
+        self.close()
+        self.on_exit()
+
+    def _save(self):
+        try:
+            if self.simulation:
+                path = self._save_simulation_snapshot(
+                    "completed" if self.simulation_finished else "checkpoint",
+                    include_current=not self.match_recorded,
+                )
+            else:
+                path = save_game(self._build_game_report())
+            self.notice = f"Saved report: {path}"
+        except OSError as error:
+            self.notice = f"Save failed: {error}"
+
+    def _toggle_details(self):
+        self.details_open = not self.details_open
+
+    def _build_game_report(self):
+        players = {}
+        for player in (1, 2):
+            configured = self.config["players"][player]
+            players[str(player)] = {
+                "agent_name": self.agent_specs[player].name,
+                "parameters": configured["parameters"],
+                "statistics": deepcopy(self.agent_stats[player]),
+            }
+        if self.state.winner is None:
+            result = "Game unfinished"
+        elif self.state.winner == 0:
+            result = "Draw"
+        else:
+            result = f"Player {self.state.winner} wins"
+        return {
+            "board_size": self.state.board_size,
+            "win_length": self.state.win_length,
+            "players": players,
+            "result": result,
+            "history": deepcopy(self.state.history),
+            "board": deepcopy(self.state.board),
+        }
+
+    def _build_match_record(self, status="completed", result_override=None):
+        winner = self.state.winner
+        if result_override is not None:
+            result = result_override
+        elif winner == 0:
+            result = "Draw"
+        elif winner in (1, 2):
+            result = f"Player {winner} ({self.agent_specs[winner].name}) wins"
+        else:
+            result = "Unfinished"
+        players = {}
+        for player in (1, 2):
+            configured = self.config["players"][player]
+            players[str(player)] = {
+                "agent_name": self.agent_specs[player].name,
+                "parameters": deepcopy(configured["parameters"]),
+                "statistics": deepcopy(self.agent_stats[player]),
+            }
+        return {
+            "match_number": self.match_number,
+            "status": status,
+            "result": result,
+            "winner": "Draw" if winner == 0 else (f"Player {winner}" if winner in (1, 2) else "None"),
+            "started_at": self.match_started_at,
+            "finished_at": datetime.now().isoformat(timespec="seconds") if status == "completed" else "N/A",
+            "board_size": self.state.board_size,
+            "win_length": self.state.win_length,
+            "players": players,
+            "history": deepcopy(self.state.history),
+            "board": deepcopy(self.state.board),
+        }
+
+    def _record_finished_match(self):
+        if self.match_recorded:
+            return
+        if self.state.winner is None:
+            return
+        winner = self.state.winner
+        if winner == 0:
+            for player in ("1", "2"):
+                self.scores[player]["ties"] += 1
+        else:
+            self.scores[str(winner)]["wins"] += 1
+            loser = 2 if winner == 1 else 1
+            self.scores[str(loser)]["losses"] += 1
+        self.matches.append(self._build_match_record(status="completed"))
+        self.match_recorded = True
+        self.completed_games += 1
+
+        if self.completed_games >= self.num_games:
+            self._finish_simulation()
+        else:
+            if winner == 0:
+                result = "DRAW"
+            else:
+                result = f"PLAYER {winner} WINS"
+            self.status = (
+                f"{result}  |  Starting match {self.completed_games + 1}/{self.num_games}..."
+            )
+            self.next_match_at = time.monotonic() + 0.65
+
+    def _finish_simulation(self):
+        self.simulation_finished = True
+        self.next_match_at = None
+        try:
+            path = self._save_simulation_snapshot("completed", include_current=False)
+            self.simulation_saved_path = path
+            self.simulation_finalized = True
+            self.notice = f"Simulation report saved: {path}"
+            self.status = f"SIMULATION COMPLETE — {self.completed_games}/{self.num_games} games"
+        except OSError as error:
+            self.status = "Simulation complete, but the report could not be saved."
+            self.notice = f"Save failed: {error}"
+
+    def _save_simulation_snapshot(self, status, include_current=True):
+        match_records = deepcopy(self.matches)
+        if include_current and not self.match_recorded and self.state.history:
+            match_records.append(
+                self._build_match_record(
+                    status="interrupted", result_override="Unfinished (interrupted)"
+                )
+            )
+        players = {}
+        for player in (1, 2):
+            configured = self.config["players"][player]
+            players[str(player)] = {
+                "agent_name": self.agent_specs[player].name,
+                "parameters": deepcopy(configured["parameters"]),
+            }
+        simulation_data = {
+            "status": status,
+            "num_games": self.num_games,
+            "completed_games": self.completed_games,
+            "board_size": self.config["board_size"],
+            "win_length": self.config["win_length"],
+            "players": players,
+            "scores": deepcopy(self.scores),
+            "matches": match_records,
+        }
+        path = save_simulation(simulation_data)
+        self.simulation_saved_path = path
+        return path
+
+    def handle_event(self, event):
+        self.layout()
+        if self.details_open:
+            if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                self.details_open = False
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if not self.details_modal_rect.collidepoint(event.pos):
+                    self.details_open = False
+            return
+
+        self.restart_button.handle_event(event)
+        self.exit_button.handle_event(event)
+        self.save_button.handle_event(event)
+        self.details_button.handle_event(event)
+
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if (self.state.is_over or self.pending is not None or self.ai_error
+                    or self.simulation_finished):
+                return
+            player = self.state.current_player
+            if self.agent_specs[player].is_human:
+                cell = self._screen_to_cell(event.pos)
+                if cell is not None:
+                    self._apply_move(cell[0], cell[1], player, None, {})
+
+    def update(self):
+        if self.pending is not None and self.pending.done():
+            future = self.pending
+            player = self.pending_player
+            self.pending = None
+            self.pending_player = None
+            try:
+                row, col, elapsed, stats = future.result()
+                self._apply_move(row, col, player, elapsed, stats)
+            except Exception as error:
+                self.ai_error = f"Agent error: {type(error).__name__}: {error}"
+                self.status = "Agent failed — check the adapter code."
+
+        now = time.monotonic()
+        if self.simulation and self.next_match_at is not None and now >= self.next_match_at:
+            self.match_number = self.completed_games + 1
+            self.next_match_at = None
+            self._start_match()
+
+        if (not self.state.is_over and not self.simulation_finished
+                and self.pending is None and self.ai_error is None and now >= self.next_move_at):
+            player = self.state.current_player
+            if not self.agent_specs[player].is_human:
+                agent = self.agents[player]
+                if agent is None:
+                    self.ai_error = f"No agent instance is registered for Player {player}."
+                else:
+                    board_copy = deepcopy(self.state.board)
+                    self.pending_player = player
+                    self.pending = self.executor.submit(
+                        self._decide_move, agent, board_copy, player, self.state.win_length
+                    )
+                    self.status = f"Player {player} ({self.agent_specs[player].name}) is thinking..."
+                    if self.simulation:
+                        self.status = f"MATCH {self.match_number}/{self.num_games}  |  {self.agent_specs[player].name} is thinking..."
+
+        if self.state.is_over and not self.simulation:
+            if self.state.winner == 0:
+                self.status = "DRAW!"
+            else:
+                self.status = f"PLAYER {self.state.winner} WINS!"
+
+    @staticmethod
+    def _decide_move(agent, board, player, win_length):
+        start = time.perf_counter()
+        result = agent.choose_move(board, player, win_length)
+        elapsed = time.perf_counter() - start
+        stats = {}
+        move = result
+        if isinstance(result, dict):
+            move = result.get("move")
+            stats.update(result.get("stats", {}))
+        elif hasattr(result, "move"):
+            move = result.move
+            stats.update(getattr(result, "stats", {}) or {})
+        if hasattr(agent, "get_stats") and callable(agent.get_stats):
+            agent_stats = agent.get_stats()
+            if isinstance(agent_stats, dict):
+                stats.update(agent_stats)
+        elif isinstance(getattr(agent, "stats", None), dict):
+            stats.update(agent.stats)
+        if not isinstance(move, (tuple, list)) or len(move) != 2:
+            raise ValueError("choose_move() must return (row, col) or {'move': (row, col)}")
+        return int(move[0]), int(move[1]), elapsed, stats
+
+    def _apply_move(self, row, col, player, elapsed, stats):
+        if player != self.state.current_player:
+            return
+        if not self.state.play(row, col):
+            self.ai_error = f"Player {player} returned an invalid move: ({row}, {col})."
+            self.status = self.ai_error
+            return
+
+        move_record = self.state.history[-1]
+        move_record["time_decide"] = elapsed
+        move_record["stats"] = dict(stats)
+        summary = self.agent_stats[player]
+        summary["turns"] += 1
+        summary["last_time_decide"] = elapsed
+        if elapsed is not None:
+            summary["total_time_decide"] += elapsed
+        summary["last_stats"] = dict(stats)
+        summary["last_move"] = (row, col)
+
+        if self.state.is_over:
+            if self.simulation:
+                self._record_finished_match()
+            else:
+                self.status = "DRAW!" if self.state.winner == 0 else f"PLAYER {self.state.winner} WINS!"
+        else:
+            self.status = self._turn_status()
+            self.next_move_at = time.monotonic() + (0.055 if self.simulation else 0.015)
+
+    def _board_geometry(self):
+        return self.board_rect
+
+    def _grid_geometry(self):
+        board_rect = self._board_geometry()
+        padding = board_rect.width * 0.055
+        step = (board_rect.width - 2 * padding) / max(1, self.state.board_size - 1)
+        return board_rect.x + padding, board_rect.y + padding, step
+
+    def _screen_to_cell(self, position):
+        first_x, first_y, step = self._grid_geometry()
+        x, y = position
+        col = round((x - first_x) / step)
+        row = round((y - first_y) / step)
+        if not (0 <= row < self.state.board_size and 0 <= col < self.state.board_size):
+            return None
+        center_x = first_x + col * step
+        center_y = first_y + row * step
+        if abs(x - center_x) > step * 0.48 or abs(y - center_y) > step * 0.48:
+            return None
+        return row, col
+
+    def draw(self):
+        self.layout()
+        p = self.palette
+        m = self.metrics
+        width, height = self.surface.get_size()
+        self.surface.fill(p["bg"])
+        draw_text(self.surface, self.fonts, "CARO / GOMOKU",
+                  (round(width * 0.025), round(height * 0.018)),
+                  m["title"], p["text"], True)
+
+        p1_name = self.agent_specs[1].name
+        p2_name = self.agent_specs[2].name
+        board_summary = (
+            f"Board {self.state.board_size} x {self.state.board_size}  |  "
+            f"Win: {self.state.win_length} in a row  |  P1: {p1_name}  vs  P2: {p2_name}"
+        )
+        draw_text(self.surface, self.fonts, board_summary,
+                  (round(width * 0.027), round(height * 0.085)),
+                  m["small"], p["muted"], max_width=round(width * 0.93))
+        draw_text(self.surface, self.fonts, self.status,
+                  (round(width * 0.027), round(height * 0.125)),
+                  m["body"], p["warning"] if self.pending else p["accent"], True,
+                  max_width=round(width * 0.93))
+
+        self._draw_board()
+        self._draw_side_panel()
+        self.restart_button.draw(self.surface, self.fonts, pygame.mouse.get_pos())
+        self.exit_button.draw(self.surface, self.fonts, pygame.mouse.get_pos())
+        self.save_button.draw(self.surface, self.fonts, pygame.mouse.get_pos())
+        self.details_button.draw(self.surface, self.fonts, pygame.mouse.get_pos())
+
+        if self.notice:
+            draw_text(self.surface, self.fonts, self.notice,
+                      (round(width * 0.025), round(height * 0.91)),
+                      m["tiny"], p["muted"], max_width=round(width * 0.48))
+        if self.ai_error:
+            error_rect = relative_rect(self.surface, 0.025, 0.865, 0.49, 0.035)
+            pygame.draw.rect(self.surface, (80, 39, 46), error_rect, border_radius=m["radius"])
+            draw_text(self.surface, self.fonts, self.ai_error,
+                      (error_rect.x + error_rect.width * 0.02, error_rect.y),
+                      m["tiny"], (255, 205, 205), max_width=round(error_rect.width * 0.96))
+        if self.state.is_over:
+            self._draw_result_overlay()
+        if self.details_open:
+            self._draw_details_modal()
+
+    def _draw_board(self):
+        p = self.palette
+        m = self.metrics
+        board_rect = self._board_geometry()
+        pygame.draw.rect(self.surface, p["board"], board_rect, border_radius=m["radius"])
+        first_x, first_y, step = self._grid_geometry()
+        board_size = self.state.board_size
+        line_width = max(1, round(board_rect.width * 0.0018))
+        last = board_size - 1
+        for index in range(board_size):
+            pos_x = round(first_x + index * step)
+            pos_y = round(first_y + index * step)
+            pygame.draw.line(self.surface, p["grid"], (pos_x, first_y),
+                             (pos_x, first_y + step * last), line_width)
+            pygame.draw.line(self.surface, p["grid"], (first_x, pos_y),
+                             (first_x + step * last, pos_y), line_width)
+
+        radius = max(2, round(step * 0.34))
+        for row in range(board_size):
+            for col in range(board_size):
+                value = self.state.board[row][col]
+                if value == 0:
+                    continue
+                cx = round(first_x + col * step)
+                cy = round(first_y + row * step)
+                color = p["p1"] if value == 1 else p["p2"]
+                pygame.draw.circle(self.surface, color, (cx, cy), radius)
+                pygame.draw.circle(self.surface, (245, 245, 245), (cx, cy), radius, 1)
+
+    def _draw_side_panel(self):
+        p = self.palette
+        m = self.metrics
+        panel = self.side_rect
+        draw_panel(self.surface, panel, p, m["radius"])
+        draw_text(self.surface, self.fonts, "MATCH OVERVIEW",
+                  (panel.x + panel.width * 0.045, panel.y + panel.height * 0.035),
+                  m["heading"], p["text"], True,
+                  max_width=round(panel.width * 0.54))
+
+        if self.simulation:
+            score_y = panel.y + round(panel.height * 0.13)
+            draw_text(self.surface, self.fonts,
+                      f"Match {min(self.match_number, self.num_games)}/{self.num_games}  ·  "
+                      f"Finished: {self.completed_games}",
+                      (panel.x + panel.width * 0.045, score_y),
+                      m["small"], p["accent"], True)
+            self._draw_score_summary(panel.x + panel.width * 0.045,
+                                     score_y + round(panel.height * 0.065),
+                                     max_width=round(panel.width * 0.90))
+            content_top = panel.y + panel.height * 0.31
+        else:
+            content_top = panel.y + panel.height * 0.15
+
+        row_height = panel.height * (0.245 if self.simulation else 0.29)
+        for player in (1, 2):
+            spec = self.agent_specs[player]
+            color = p["p1"] if player == 1 else p["p2"]
+            y = round(content_top + (player - 1) * row_height)
+            dot_radius = max(3, round(m["small"] * 0.38))
+            pygame.draw.circle(self.surface, color,
+                               (round(panel.x + panel.width * 0.06), y + m["body"]), dot_radius)
+            stats = self.agent_stats[player]
+            draw_text(self.surface, self.fonts, f"PLAYER {player} — {spec.name}",
+                      (round(panel.x + panel.width * 0.11), y),
+                      m["small"], p["text"], True,
+                      max_width=round(panel.width * 0.82))
+            draw_text(self.surface, self.fonts, f"Moves: {stats['turns']}",
+                      (round(panel.x + panel.width * 0.11), y + round(panel.height * 0.055)),
+                      m["tiny"], p["muted"])
+            if spec.is_human:
+                draw_text(self.surface, self.fonts, "Human input",
+                          (round(panel.x + panel.width * 0.11), y + round(panel.height * 0.095)),
+                          m["tiny"], p["muted"])
+            else:
+                self._draw_stat_lines(
+                    spec, stats,
+                    round(panel.x + panel.width * 0.11),
+                    y + round(panel.height * 0.095),
+                    max_lines=3,
+                    max_width=round(panel.width * 0.82),
+                )
+
+        recent_y = panel.y + round(panel.height * (0.825 if self.simulation else 0.79))
+        draw_text(self.surface, self.fonts, "RECENT MOVES",
+                  (panel.x + panel.width * 0.045, recent_y),
+                  m["small"], p["accent"], True)
+        recent = self.state.history[-3:]
+        if not recent:
+            draw_text(self.surface, self.fonts, "No moves yet.",
+                      (panel.x + panel.width * 0.045, recent_y + round(panel.height * 0.055)),
+                      m["tiny"], p["muted"])
+        for index, move in enumerate(recent):
+            line = f"P{move['player']}: ({move['row'] + 1}, {move['col'] + 1})"
+            draw_text(self.surface, self.fonts, line,
+                      (panel.x + panel.width * 0.045,
+                       recent_y + round(panel.height * (0.055 + index * 0.035))),
+                      m["tiny"], p["text"])
+
+    def _draw_score_summary(self, x, y, max_width):
+        p = self.palette
+        m = self.metrics
+        for player in (1, 2):
+            score = self.scores[str(player)]
+            line = (f"P{player}: {score['wins']}W  {score['losses']}L  "
+                    f"{score['ties']}T")
+            draw_text(self.surface, self.fonts, line,
+                      (x, y + (player - 1) * round(m["body"] * 1.5)),
+                      m["small"], p["text"], max_width=max_width)
+
+    def _draw_stat_lines(self, spec, stats, x, y, max_lines=4, max_width=None):
+        p = self.palette
+        m = self.metrics
+        keys = list(dict.fromkeys(["time_decide"] + spec.statistics))
+        for index, key in enumerate(keys[:max_lines]):
+            if key == "time_decide":
+                value = stats["last_time_decide"]
+                value = "—" if value is None else f"{value:.4f}s"
+            else:
+                value = stats["last_stats"].get(key, "—")
+            draw_text(self.surface, self.fonts, f"{key}: {value}",
+                      (x, y + index * round(m["tiny"] * 1.55)),
+                      m["tiny"], p["muted"], max_width=max_width)
+
+    def _draw_result_overlay(self):
+        p = self.palette
+        m = self.metrics
+        board_rect = self.board_rect
+        overlay_width = round(board_rect.width * 0.82)
+        overlay_height = round(board_rect.height * 0.14)
+        overlay_rect = pygame.Rect(0, 0, overlay_width, overlay_height)
+        overlay_rect.center = board_rect.center
+        overlay = pygame.Surface(overlay_rect.size, pygame.SRCALPHA)
+        overlay.fill((14, 20, 30, 225))
+        self.surface.blit(overlay, overlay_rect.topleft)
+        if self.simulation_finished:
+            message = f"SIMULATION COMPLETE: {self.completed_games}/{self.num_games}"
+        elif self.state.winner == 0:
+            message = "DRAW!"
+        else:
+            message = f"PLAYER {self.state.winner} WINS!"
+        text = self.fonts.get(m["heading"] * 1.5, True).render(message, True, (255, 255, 255))
+        if text.get_width() > overlay_rect.width * 0.94:
+            scale = overlay_rect.width * 0.94 / text.get_width()
+            text = pygame.transform.smoothscale(
+                text, (round(text.get_width() * scale), round(text.get_height() * scale))
+            )
+        self.surface.blit(text, text.get_rect(center=overlay_rect.center))
+
+    def _draw_details_modal(self):
+        p = self.palette
+        m = self.metrics
+        width, height = self.surface.get_size()
+        overlay = pygame.Surface((width, height), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 190))
+        self.surface.blit(overlay, (0, 0))
+        panel = self.details_modal_rect
+        draw_panel(self.surface, panel, p, m["radius"] * 2)
+        pad_x = round(panel.width * 0.055)
+        draw_text(self.surface, self.fonts, "AGENT DETAILS",
+                  (panel.x + pad_x, panel.y + panel.height * 0.045),
+                  m["heading"] * 1.2, p["text"], True)
+        y = panel.y + panel.height * 0.15
+        player_block_h = panel.height * (0.31 if self.simulation else 0.37)
+        for player in (1, 2):
+            spec = self.agent_specs[player]
+            configured = self.config["players"][player]
+            stats = self.agent_stats[player]
+            draw_text(self.surface, self.fonts, f"PLAYER {player}: {spec.name}",
+                      (panel.x + pad_x, round(y)), m["body"], p["accent"], True)
+            y += panel.height * 0.055
+            parameters = str(configured["parameters"])
+            draw_text(self.surface, self.fonts, f"Parameters: {parameters}",
+                      (panel.x + pad_x * 1.4, round(y)), m["tiny"], p["text"],
+                      max_width=round(panel.width * 0.88))
+            y += panel.height * 0.05
+            draw_text(self.surface, self.fonts,
+                      f"Moves: {stats['turns']}  |  Total decision time: "
+                      f"{stats['total_time_decide']:.5f}s",
+                      (panel.x + pad_x * 1.4, round(y)), m["tiny"], p["muted"],
+                      max_width=round(panel.width * 0.88))
+            y += panel.height * 0.05
+            if spec.is_human:
+                draw_text(self.surface, self.fonts, "Human-controlled player",
+                          (panel.x + pad_x * 1.4, round(y)), m["tiny"], p["muted"])
+            else:
+                stat_text = str(stats["last_stats"])
+                draw_text(self.surface, self.fonts, f"Last decision statistics: {stat_text}",
+                          (panel.x + pad_x * 1.4, round(y)), m["tiny"], p["muted"],
+                          max_width=round(panel.width * 0.88))
+            y = panel.y + panel.height * 0.15 + player * player_block_h
+
+        if self.simulation:
+            y = panel.y + panel.height * 0.80
+            draw_text(self.surface, self.fonts,
+                      f"Simulation: {self.completed_games}/{self.num_games} matches completed",
+                      (panel.x + pad_x, round(y)), m["small"], p["accent"], True)
+            y += panel.height * 0.055
+            for player in (1, 2):
+                score = self.scores[str(player)]
+                draw_text(self.surface, self.fonts,
+                          f"Player {player}: {score['wins']} wins, {score['losses']} losses, {score['ties']} ties",
+                          (panel.x + pad_x, round(y)), m["tiny"], p["text"])
+                y += panel.height * 0.04
+        draw_text(self.surface, self.fonts, "Press ESC or click outside this panel to close.",
+                  (panel.x + pad_x, panel.y + round(panel.height * 0.94)),
+                  m["tiny"], p["muted"])
