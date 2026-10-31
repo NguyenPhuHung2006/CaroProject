@@ -460,7 +460,7 @@ class GameScreen:
         m = self.metrics
         width, height = self.surface.get_size()
         self.surface.fill(p["bg"])
-        draw_text(self.surface, self.fonts, "CARO / GOMOKU",
+        draw_text(self.surface, self.fonts, "CARO",
                   (round(width * 0.025), round(height * 0.018)),
                   m["title"], p["text"], True)
 

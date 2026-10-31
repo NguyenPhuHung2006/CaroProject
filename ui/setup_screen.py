@@ -155,15 +155,15 @@ class SetupScreen:
         inner_w = board_rect.width * 0.86
         field_h = board_rect.height * 0.075
         self.board_size_input.rect = pygame.Rect(
-            round(inner_x), round(board_rect.y + board_rect.height * 0.235),
+            round(inner_x), round(board_rect.y + board_rect.height * 0.2),
             round(inner_w), round(field_h),
         )
         self.win_length_input.rect = pygame.Rect(
-            round(inner_x), round(board_rect.y + board_rect.height * 0.405),
+            round(inner_x), round(board_rect.y + board_rect.height * 0.38),
             round(inner_w), round(field_h),
         )
         self.num_games_input.rect = pygame.Rect(
-            round(inner_x), round(board_rect.y + board_rect.height * 0.625),
+            round(inner_x), round(board_rect.y + board_rect.height * 0.67),
             round(inner_w), round(field_h),
         )
 
@@ -275,7 +275,7 @@ class SetupScreen:
         p = self.palette
         m = self.metrics
         self.surface.fill(p["bg"])
-        draw_text(self.surface, self.fonts, "CARO / GOMOKU",
+        draw_text(self.surface, self.fonts, "CARO",
                   (round(self.surface.get_width() * 0.03), round(self.surface.get_height() * 0.025)),
                   m["title"], p["text"], True)
         draw_text(self.surface, self.fonts, "GAME SETUP",

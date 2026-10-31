@@ -16,7 +16,7 @@ MIN_WINDOW_HEIGHT = 540
 class CaroApplication:
     def __init__(self):
         pygame.init()
-        pygame.display.set_caption("Caro / Gomoku")
+        pygame.display.set_caption("CARO")
 
         desktop_sizes = pygame.display.get_desktop_sizes()
         if desktop_sizes:
