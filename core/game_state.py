@@ -16,6 +16,7 @@ class GameState:
     board: list[list[int]] = field(init=False)
     current_player: int = 1
     winner: int | None = None  # 1, 2, or 0 for draw
+    winning_line: list[tuple[int, int]] = field(default_factory=list)
     history: list[dict[str, Any]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -37,28 +38,43 @@ class GameState:
         self.board[row][col] = player
         self.history.append({"player": player, "row": row, "col": col})
 
-        if self._has_won(row, col, player):
+        winning_line = self._get_winning_line(row, col, player)
+        if len(winning_line) >= self.win_length:
             self.winner = player
+            self.winning_line = winning_line
         elif all(cell != 0 for board_row in self.board for cell in board_row):
             self.winner = 0
         else:
             self.current_player = 2 if player == 1 else 1
         return True
 
-    def _has_won(self, row: int, col: int, player: int) -> bool:
+    def _get_winning_line(self, row: int, col: int, player: int) -> list[tuple[int, int]]:
+        """Return the full contiguous run through the latest move, if any."""
         directions = ((0, 1), (1, 0), (1, 1), (1, -1))
         for dr, dc in directions:
-            count = 1
-            for sign in (-1, 1):
-                r, c = row + sign * dr, col + sign * dc
-                while (
-                    0 <= r < self.board_size
-                    and 0 <= c < self.board_size
-                    and self.board[r][c] == player
-                ):
-                    count += 1
-                    r += sign * dr
-                    c += sign * dc
-            if count >= self.win_length:
-                return True
-        return False
+            negative: list[tuple[int, int]] = []
+            r, c = row - dr, col - dc
+            while (
+                0 <= r < self.board_size
+                and 0 <= c < self.board_size
+                and self.board[r][c] == player
+            ):
+                negative.append((r, c))
+                r -= dr
+                c -= dc
+
+            positive: list[tuple[int, int]] = []
+            r, c = row + dr, col + dc
+            while (
+                0 <= r < self.board_size
+                and 0 <= c < self.board_size
+                and self.board[r][c] == player
+            ):
+                positive.append((r, c))
+                r += dr
+                c += dc
+
+            line = list(reversed(negative)) + [(row, col)] + positive
+            if len(line) >= self.win_length:
+                return line
+        return []

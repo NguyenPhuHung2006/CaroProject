@@ -28,7 +28,8 @@ class GameScreen:
             "bg": (18, 23, 34), "panel": (29, 37, 53), "text": (237, 241, 248),
             "muted": (151, 164, 184), "border": (65, 80, 105),
             "accent": (92, 163, 255), "board": (213, 181, 129),
-            "grid": (91, 67, 44), "p1": (205, 75, 82), "p2": (59, 145, 218),
+            "grid": (91, 67, 44), "p1": (45, 125, 245), "p2": (220, 55, 65),
+            "winning": (255, 225, 105),
             "green": (45, 145, 112), "warning": (220, 165, 65),
         }
         self.simulation = bool(config.get("simulation", False))
@@ -47,6 +48,10 @@ class GameScreen:
         self.next_move_at = 0.0
         self.details_open = False
         self.ai_error: str | None = None
+        # Invalid human moves are recoverable: show a temporary warning without
+        # putting the whole game into the bot-error/paused state.
+        self.move_warning: str | None = None
+        self.move_warning_until = 0.0
         self.notice = ""
         self.pending: Future | None = None
         self.pending_player: int | None = None
@@ -134,6 +139,8 @@ class GameScreen:
         self.match_started_at = datetime.now().isoformat(timespec="seconds")
         self.match_recorded = False
         self.ai_error = None
+        self.move_warning = None
+        self.move_warning_until = 0.0
         self.pending = None
         self.pending_player = None
         self.next_move_at = time.monotonic() + (0.20 if self.simulation else 0.0)
@@ -340,6 +347,9 @@ class GameScreen:
                     self._apply_move(cell[0], cell[1], player, None, {})
 
     def update(self):
+        if self.move_warning and time.monotonic() >= self.move_warning_until:
+            self.move_warning = None
+
         if self.pending is not None and self.pending.done():
             future = self.pending
             player = self.pending_player
@@ -406,11 +416,28 @@ class GameScreen:
 
     def _apply_move(self, row, col, player, elapsed, stats):
         if player != self.state.current_player:
-            return
+            return False
+
         if not self.state.play(row, col):
-            self.ai_error = f"Player {player} returned an invalid move: ({row}, {col})."
+            message = (
+                f"Invalid move: square ({row + 1}, {col + 1}) is outside the board "
+                "or is already occupied."
+            )
+            if self.agent_specs[player].is_human:
+                # A human can immediately try another square. Do not set ai_error:
+                # that flag deliberately pauses bot execution after a bad bot move.
+                self.move_warning = message
+                self.move_warning_until = time.monotonic() + 3.0
+                return False
+
+            # A bot returning an illegal move is an agent/adapter failure. Pause
+            # the game rather than silently skipping its turn or switching players.
+            self.ai_error = f"Bot error — {message}"
             self.status = self.ai_error
-            return
+            return False
+
+        self.move_warning = None
+        self.move_warning_until = 0.0
 
         move_record = self.state.history[-1]
         move_record["time_decide"] = elapsed
@@ -431,26 +458,35 @@ class GameScreen:
         else:
             self.status = self._turn_status()
             self.next_move_at = time.monotonic() + (0.055 if self.simulation else 0.015)
+        return True
 
     def _board_geometry(self):
         return self.board_rect
 
     def _grid_geometry(self):
+        """Return the top-left corner and size of each playable square.
+
+        The board contains N x N *cells*, not N x N intersection points.
+        Pieces are therefore placed at cell centers rather than on grid crosses.
+        """
         board_rect = self._board_geometry()
         padding = board_rect.width * 0.055
-        step = (board_rect.width - 2 * padding) / max(1, self.state.board_size - 1)
-        return board_rect.x + padding, board_rect.y + padding, step
+        cell_size = (board_rect.width - 2 * padding) / self.state.board_size
+        return board_rect.x + padding, board_rect.y + padding, cell_size
 
     def _screen_to_cell(self, position):
-        first_x, first_y, step = self._grid_geometry()
+        """Convert a mouse position inside the grid area to a (row, col) cell."""
+        left, top, cell_size = self._grid_geometry()
         x, y = position
-        col = round((x - first_x) / step)
-        row = round((y - first_y) / step)
-        if not (0 <= row < self.state.board_size and 0 <= col < self.state.board_size):
+        local_x = x - left
+        local_y = y - top
+        grid_extent = cell_size * self.state.board_size
+        if not (0 <= local_x < grid_extent and 0 <= local_y < grid_extent):
             return None
-        center_x = first_x + col * step
-        center_y = first_y + row * step
-        if abs(x - center_x) > step * 0.48 or abs(y - center_y) > step * 0.48:
+
+        col = int(local_x // cell_size)
+        row = int(local_y // cell_size)
+        if not (0 <= row < self.state.board_size and 0 <= col < self.state.board_size):
             return None
         return row, col
 
@@ -473,9 +509,16 @@ class GameScreen:
         draw_text(self.surface, self.fonts, board_summary,
                   (round(width * 0.027), round(height * 0.085)),
                   m["small"], p["muted"], max_width=round(width * 0.93))
+        if self.state.is_over and self.state.winner in (1, 2):
+            status_color = p["p1"] if self.state.winner == 1 else p["p2"]
+        elif self.simulation_finished:
+            status_color = p["green"]
+        else:
+            status_color = p["warning"] if self.pending else p["accent"]
+        status_size = m["heading"] if self.state.is_over or self.simulation_finished else m["body"]
         draw_text(self.surface, self.fonts, self.status,
-                  (round(width * 0.027), round(height * 0.125)),
-                  m["body"], p["warning"] if self.pending else p["accent"], True,
+                  (round(width * 0.027), round(height * 0.119)),
+                  status_size, status_color, True,
                   max_width=round(width * 0.93))
 
         self._draw_board()
@@ -489,14 +532,17 @@ class GameScreen:
             draw_text(self.surface, self.fonts, self.notice,
                       (round(width * 0.025), round(height * 0.91)),
                       m["tiny"], p["muted"], max_width=round(width * 0.48))
-        if self.ai_error:
-            error_rect = relative_rect(self.surface, 0.025, 0.865, 0.49, 0.035)
-            pygame.draw.rect(self.surface, (80, 39, 46), error_rect, border_radius=m["radius"])
-            draw_text(self.surface, self.fonts, self.ai_error,
-                      (error_rect.x + error_rect.width * 0.02, error_rect.y),
-                      m["tiny"], (255, 205, 205), max_width=round(error_rect.width * 0.96))
-        if self.state.is_over:
-            self._draw_result_overlay()
+        warning_message = self.ai_error or self.move_warning
+        if warning_message:
+            warning_rect = relative_rect(self.surface, 0.025, 0.865, 0.62, 0.035)
+            pygame.draw.rect(self.surface, (92, 35, 43), warning_rect,
+                             border_radius=m["radius"])
+            draw_text(self.surface, self.fonts, warning_message,
+                      (warning_rect.x + warning_rect.width * 0.02, warning_rect.y),
+                      m["tiny"], (255, 215, 218),
+                      max_width=round(warning_rect.width * 0.96))
+        # The result is already displayed in the status area at the top; do not
+        # cover the board with a centered result overlay.
         if self.details_open:
             self._draw_details_modal()
 
@@ -505,29 +551,71 @@ class GameScreen:
         m = self.metrics
         board_rect = self._board_geometry()
         pygame.draw.rect(self.surface, p["board"], board_rect, border_radius=m["radius"])
-        first_x, first_y, step = self._grid_geometry()
+        left, top, cell_size = self._grid_geometry()
         board_size = self.state.board_size
+        right = left + cell_size * board_size
+        bottom = top + cell_size * board_size
         line_width = max(1, round(board_rect.width * 0.0018))
-        last = board_size - 1
-        for index in range(board_size):
-            pos_x = round(first_x + index * step)
-            pos_y = round(first_y + index * step)
-            pygame.draw.line(self.surface, p["grid"], (pos_x, first_y),
-                             (pos_x, first_y + step * last), line_width)
-            pygame.draw.line(self.surface, p["grid"], (first_x, pos_y),
-                             (first_x + step * last, pos_y), line_width)
 
-        radius = max(2, round(step * 0.34))
+        # Draw the boundaries of N x N squares. Each piece belongs to one square.
+        for index in range(board_size + 1):
+            pos_x = round(left + index * cell_size)
+            pos_y = round(top + index * cell_size)
+            pygame.draw.line(self.surface, p["grid"], (pos_x, top),
+                             (pos_x, bottom), line_width)
+            pygame.draw.line(self.surface, p["grid"], (left, pos_y),
+                             (right, pos_y), line_width)
+
+        # Player 1 uses X (blue); Player 2 uses O (red).
+        piece_radius = max(2, round(cell_size * 0.27))
+        piece_width = max(2, round(cell_size * 0.075))
         for row in range(board_size):
             for col in range(board_size):
                 value = self.state.board[row][col]
                 if value == 0:
                     continue
-                cx = round(first_x + col * step)
-                cy = round(first_y + row * step)
+
+                center_x = round(left + (col + 0.5) * cell_size)
+                center_y = round(top + (row + 0.5) * cell_size)
                 color = p["p1"] if value == 1 else p["p2"]
-                pygame.draw.circle(self.surface, color, (cx, cy), radius)
-                pygame.draw.circle(self.surface, (245, 245, 245), (cx, cy), radius, 1)
+
+                if value == 1:
+                    pygame.draw.line(
+                        self.surface, color,
+                        (center_x - piece_radius, center_y - piece_radius),
+                        (center_x + piece_radius, center_y + piece_radius),
+                        piece_width,
+                    )
+                    pygame.draw.line(
+                        self.surface, color,
+                        (center_x - piece_radius, center_y + piece_radius),
+                        (center_x + piece_radius, center_y - piece_radius),
+                        piece_width,
+                    )
+                else:
+                    pygame.draw.circle(
+                        self.surface, color, (center_x, center_y),
+                        piece_radius, piece_width,
+                    )
+
+        # Highlight the complete winning run after drawing all pieces, so the
+        # line is visibly on top of the winning X/O sequence.
+        winning_line = getattr(self.state, "winning_line", [])
+        if len(winning_line) >= 2:
+            first_row, first_col = winning_line[0]
+            last_row, last_col = winning_line[-1]
+            start = (
+                round(left + (first_col + 0.5) * cell_size),
+                round(top + (first_row + 0.5) * cell_size),
+            )
+            end = (
+                round(left + (last_col + 0.5) * cell_size),
+                round(top + (last_row + 0.5) * cell_size),
+            )
+            pygame.draw.line(
+                self.surface, p["winning"], start, end,
+                max(3, round(cell_size * 0.065)),
+            )
 
     def _draw_side_panel(self):
         p = self.palette
@@ -622,31 +710,6 @@ class GameScreen:
             draw_text(self.surface, self.fonts, f"{key}: {value}",
                       (x, y + index * round(m["tiny"] * 1.55)),
                       m["tiny"], p["muted"], max_width=max_width)
-
-    def _draw_result_overlay(self):
-        p = self.palette
-        m = self.metrics
-        board_rect = self.board_rect
-        overlay_width = round(board_rect.width * 0.82)
-        overlay_height = round(board_rect.height * 0.14)
-        overlay_rect = pygame.Rect(0, 0, overlay_width, overlay_height)
-        overlay_rect.center = board_rect.center
-        overlay = pygame.Surface(overlay_rect.size, pygame.SRCALPHA)
-        overlay.fill((14, 20, 30, 225))
-        self.surface.blit(overlay, overlay_rect.topleft)
-        if self.simulation_finished:
-            message = f"SIMULATION COMPLETE: {self.completed_games}/{self.num_games}"
-        elif self.state.winner == 0:
-            message = "DRAW!"
-        else:
-            message = f"PLAYER {self.state.winner} WINS!"
-        text = self.fonts.get(m["heading"] * 1.5, True).render(message, True, (255, 255, 255))
-        if text.get_width() > overlay_rect.width * 0.94:
-            scale = overlay_rect.width * 0.94 / text.get_width()
-            text = pygame.transform.smoothscale(
-                text, (round(text.get_width() * scale), round(text.get_height() * scale))
-            )
-        self.surface.blit(text, text.get_rect(center=overlay_rect.center))
 
     def _draw_details_modal(self):
         p = self.palette
