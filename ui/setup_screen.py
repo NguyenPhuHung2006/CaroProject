@@ -39,9 +39,9 @@ class SetupScreen:
         self.player_parameter_labels: dict[int, dict[str, int]] = {1: {}, 2: {}}
         self.player_text_positions: dict[int, dict[str, int]] = {1: {}, 2: {}}
 
-        self.board_size_input = TextInput(value="15")
+        self.board_size_input = TextInput(value="9")
         self.win_length_input = TextInput(value="5")
-        self.num_games_input = TextInput(value="10")
+        self.num_games_input = TextInput(value="1")
 
         # A single switch controls both automatic bot moves and automatic next matches.
         self.automatic = True
