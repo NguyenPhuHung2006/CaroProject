@@ -12,18 +12,41 @@ separate from the agents' search logic.
 - Parameter input fields generated from each agent's `ParameterSpec` list.
 - Board size setting (5–20) and configurable consecutive pieces to win.
 - Human-vs-human and human-vs-bot games.
-- When both selected players are bots, a Simulation section appears. Enter the
-  number of games and press **Start Game**.
-- Every simulation match plays automatically. When it ends, the next match
-  starts automatically until the requested number has been played.
+- The board is divided into square cells. Pieces are centered inside cells:
+  Player 1 uses a blue **X**, and Player 2 uses a red **O**.
+- The winning run is highlighted with a line drawn over the consecutive pieces;
+  the win/draw message is displayed in the top status area rather than over
+  the center of the board.
+- Invalid human moves show a temporary red warning and leave the same player's
+  turn active, allowing another move to be selected. Invalid bot moves show a
+  persistent red error and pause agent execution so an illegal move is never
+  silently accepted.
+- When both selected players are bots, a scrollable Simulation section appears.
+  Enter the number of games and configure two independent Yes/No options:
+  - **Automatically start the next game?** Default: Yes. If No, the completed
+    match remains on screen until Enter is pressed.
+  - **Let the next bot move without Enter?** Default: Yes. If No, the first bot
+    move in each match starts normally, then each following bot move waits for
+    Enter before it is submitted.
+- The two simulation options work independently. For example, the next match
+  can start automatically while each bot move still requires Enter, or the
+  next match can wait for Enter while moves within a match remain automatic.
 - Player 1 and Player 2 have separate win/loss/tie totals, including when both
   players use the same agent class.
 - Simulation reports are automatically saved when all games finish, when the
   Exit button is pressed, when Restart returns to setup, or when the window is
   closed. An in-progress match is recorded as unfinished if interrupted.
+- Both kinds of TXT report use sequential numeric filenames, independent of
+  whether a game contains human players:
+  - Normal games: `caro_game_0.txt`, `caro_game_1.txt`, ...
+  - Bot simulation batches: `caro_simulation_0.txt`, `caro_simulation_1.txt`, ...
+  The next number is one greater than the largest existing suffix for that
+  report category. The save timestamp remains inside the TXT file, not in its
+  filename.
 - Reports include agent names and parameters, scoreboard totals, every match's
-  result, move history, per-move decision time and agent statistics, and each
-  match's final/current board.
+  result, move history, per-move decision time and agent statistics, each
+  match's final/current board, and (for a win) the ordered consecutive winning
+  positions below the board. Coordinates in the report are 1-based `(row, col)`.
 - Agent details overlay, recent moves, restart, exit and save controls.
 
 ## Run
@@ -33,7 +56,8 @@ py -m pip install -r requirements.txt
 py main.py
 ```
 
-Reports are written to `game_logs/`.
+Reports are written to `game_logs/`. Normal games and simulation batches
+have separate numeric sequences.
 
 ## Temporary random agents
 

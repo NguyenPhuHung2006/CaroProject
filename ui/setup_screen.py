@@ -14,7 +14,7 @@ from ui.widgets import (
 
 
 class SetupScreen:
-    """Responsive setup screen. All layout rectangles are window-relative."""
+    """Responsive setup screen with scrollable board/simulation settings."""
 
     def __init__(self, surface, fonts, registry: AgentRegistry, on_start, on_exit):
         self.surface = surface
@@ -33,9 +33,21 @@ class SetupScreen:
         self.parameter_scroll = {1: 0, 2: 0}
         self.parameter_visible_count = {1: 4, 2: 4}
         self.parameter_viewports: dict[int, pygame.Rect] = {}
+
         self.board_size_input = TextInput(value="15")
         self.win_length_input = TextInput(value="5")
         self.num_games_input = TextInput(value="10")
+
+        # Both simulation options default to Yes.
+        self.auto_start_next_match = True
+        self.auto_bot_moves = True
+        self.board_scroll = 0
+        self.board_settings_viewport = pygame.Rect(0, 0, 1, 1)
+        self.board_content_height = 0
+        self.board_max_scroll = 0
+        self.board_labels: dict[str, tuple[str, int, tuple[int, int], int, bool]] = {}
+        self.board_option_buttons: dict[str, dict[bool, Button]] = {}
+
         self.picker_for: int | None = None
         self.picker_scroll = 0
         self.picker_item_rects: list[tuple[str, pygame.Rect]] = []
@@ -74,6 +86,7 @@ class SetupScreen:
         self._rebuild_parameter_inputs(player)
         self.picker_for = None
         self.picker_scroll = 0
+        self.board_scroll = 0
         self.notice = f"Player {player} selected {self.registry.get(key).name}."
         self.layout()
 
@@ -83,6 +96,13 @@ class SetupScreen:
             parameter.name: parameter.parse(self.parameter_inputs[player][parameter.name].value)
             for parameter in spec.parameters
         }
+
+    def _set_simulation_option(self, option: str, value: bool):
+        if option == "auto_next":
+            self.auto_start_next_match = value
+        elif option == "auto_bot":
+            self.auto_bot_moves = value
+        self.layout()
 
     def _start(self):
         try:
@@ -116,9 +136,148 @@ class SetupScreen:
                 "players": players,
                 "simulation": simulation,
                 "num_games": num_games,
+                "auto_start_next_match": self.auto_start_next_match,
+                "auto_bot_moves": self.auto_bot_moves,
             })
         except (ValueError, KeyError) as error:
             self.notice = str(error)
+
+    def _layout_board_settings(self, rect):
+        """Lay out board/simulation settings in a scrollable vertical viewport."""
+        pad_x = rect.width * 0.07
+        viewport = pygame.Rect(
+            round(rect.x + pad_x),
+            round(rect.y + rect.height * 0.135),
+            round(rect.width - 2 * pad_x),
+            round(rect.height * 0.815),
+        )
+        self.board_settings_viewport = viewport
+
+        label_h = max(round(rect.height * 0.055), round(self.metrics["small"] * 1.45))
+        field_h = max(round(rect.height * 0.075), round(self.metrics["body"] * 1.55))
+        button_h = max(round(rect.height * 0.072), round(self.metrics["body"] * 1.5))
+        gap = max(4, round(rect.height * 0.018))
+        section_gap = max(5, round(rect.height * 0.025))
+        cursor = round(rect.height * 0.015)
+
+        self.board_labels = {}
+        field_offsets: dict[str, int] = {}
+        option_offsets: dict[str, int] = {}
+
+        def add_label(key: str, value: str, color=None, bold=False, height=None):
+            nonlocal cursor
+            self.board_labels[key] = (
+                value, cursor, color or self.palette["text"], self.metrics["small"], bold
+            )
+            cursor += height if height is not None else label_h
+
+        def add_field(key: str):
+            nonlocal cursor
+            field_offsets[key] = cursor
+            cursor += field_h + gap
+
+        add_label("board_size", "Board size (5–20)")
+        add_field("board_size")
+        add_label("win_length", "Consecutive pieces to win")
+        add_field("win_length")
+
+        if self.simulation_visible:
+            cursor += section_gap
+            add_label("simulation_heading", "SIMULATION", self.palette["accent"], True)
+            add_label(
+                "simulation_description",
+                "Both players are bots. Configure the match sequence below.",
+                self.palette["muted"],
+                False,
+                max(label_h, round(rect.height * 0.065)),
+            )
+            add_label("num_games", "Number of games")
+            add_field("num_games")
+
+            cursor += gap
+            add_label("auto_next_label", "Automatically start the next game?", height=label_h)
+            option_offsets["auto_next"] = cursor
+            cursor += button_h + section_gap
+
+            add_label("auto_bot_label", "Let the next bot move without Enter?", height=label_h)
+            option_offsets["auto_bot"] = cursor
+            cursor += button_h + section_gap
+
+        add_label("plugins_heading", "AGENT PLUGINS", self.palette["accent"], True)
+        add_label(
+            "plugins_count",
+            f"{len(self.registry.all())} agents registered.",
+            self.palette["text"],
+        )
+        add_label(
+            "plugins_hint",
+            "Add an agent module in agents/ to extend the list.",
+            self.palette["muted"],
+            False,
+            max(label_h, round(rect.height * 0.065)),
+        )
+
+        self.board_content_height = cursor + section_gap
+        self.board_max_scroll = max(0, self.board_content_height - viewport.height)
+        self.board_scroll = max(0, min(self.board_scroll, self.board_max_scroll))
+
+        for field in (self.board_size_input, self.win_length_input, self.num_games_input):
+            field.rect = pygame.Rect(-1000, -1000, 1, 1)
+
+        def scrolled_y(offset):
+            return round(viewport.y + offset - self.board_scroll)
+
+        self.board_size_input.rect = pygame.Rect(
+            viewport.x, scrolled_y(field_offsets["board_size"]), viewport.width, field_h
+        )
+        self.win_length_input.rect = pygame.Rect(
+            viewport.x, scrolled_y(field_offsets["win_length"]), viewport.width, field_h
+        )
+        if self.simulation_visible:
+            self.num_games_input.rect = pygame.Rect(
+                viewport.x, scrolled_y(field_offsets["num_games"]), viewport.width, field_h
+            )
+
+        # Do not leave keyboard focus on a field that has been scrolled out of view.
+        for field in (self.board_size_input, self.win_length_input, self.num_games_input):
+            if not field.rect.colliderect(viewport):
+                field.focused = False
+
+        button_width = round(viewport.width * 0.27)
+        button_gap = round(viewport.width * 0.055)
+        buttons_x = viewport.x + max(0, (viewport.width - 2 * button_width - button_gap) // 2)
+        self.board_option_buttons = {}
+        if self.simulation_visible:
+            for option_key, selected in (
+                ("auto_next", self.auto_start_next_match),
+                ("auto_bot", self.auto_bot_moves),
+            ):
+                y = scrolled_y(option_offsets[option_key])
+                self.board_option_buttons[option_key] = {
+                    True: Button(
+                        rect=(buttons_x, y, button_width, button_h),
+                        text="YES",
+                        callback=lambda key=option_key: self._set_simulation_option(key, True),
+                        fill=self.palette["green"] if selected else (38, 54, 77),
+                        hover=(58, 170, 132) if selected else (49, 69, 98),
+                        font_size=self.metrics["small"],
+                        radius=self.metrics["radius"],
+                    ),
+                    False: Button(
+                        rect=(buttons_x + button_width + button_gap, y, button_width, button_h),
+                        text="NO",
+                        callback=lambda key=option_key: self._set_simulation_option(key, False),
+                        fill=self.palette["green"] if not selected else (38, 54, 77),
+                        hover=(58, 170, 132) if not selected else (49, 69, 98),
+                        font_size=self.metrics["small"],
+                        radius=self.metrics["radius"],
+                    ),
+                }
+
+        self.board_label_positions = {
+            key: (value, scrolled_y(offset), color, font_size, bold)
+            for key, (value, offset, color, font_size, bold) in self.board_labels.items()
+        }
 
     def layout(self):
         width, height = self.surface.get_size()
@@ -150,30 +309,13 @@ class SetupScreen:
                 max(1, round(rect.width - 2 * pad_x)), max(1, round(rect.height * 0.085)),
             )
 
-        board_rect = self.card_rects[3]
-        inner_x = board_rect.x + board_rect.width * 0.07
-        inner_w = board_rect.width * 0.86
-        field_h = board_rect.height * 0.075
-        self.board_size_input.rect = pygame.Rect(
-            round(inner_x), round(board_rect.y + board_rect.height * 0.2),
-            round(inner_w), round(field_h),
-        )
-        self.win_length_input.rect = pygame.Rect(
-            round(inner_x), round(board_rect.y + board_rect.height * 0.38),
-            round(inner_w), round(field_h),
-        )
-        self.num_games_input.rect = pygame.Rect(
-            round(inner_x), round(board_rect.y + board_rect.height * 0.67),
-            round(inner_w), round(field_h),
-        )
-
         self.parameter_viewports = {}
         for player in (1, 2):
             rect = self.card_rects[player]
             spec = self.registry.get(self.player_agent[player])
             count = len(spec.parameters)
             for field in self.parameter_inputs[player].values():
-                field.rect = pygame.Rect(-1, -1, 1, 1)
+                field.rect = pygame.Rect(-1000, -1000, 1, 1)
             pad_x = rect.width * 0.065
             top = rect.y + rect.height * 0.425
             available_h = rect.height * 0.525
@@ -196,11 +338,19 @@ class SetupScreen:
                 row_y = top + visible_index * row_h
                 field = self.parameter_inputs[player][parameter.name]
                 field.rect = pygame.Rect(
-                    round(rect.x + pad_x),
-                    round(row_y + row_h * 0.39),
+                    round(rect.x + pad_x), round(row_y + row_h * 0.39),
                     round(rect.width - 2 * pad_x),
                     max(1, round(row_h * 0.48)),
                 )
+            for field in self.parameter_inputs[player].values():
+                if not field.rect.colliderect(viewport):
+                    field.focused = False
+
+        self._layout_board_settings(self.card_rects[3])
+
+    @staticmethod
+    def _is_visible(rect: pygame.Rect, viewport: pygame.Rect) -> bool:
+        return rect.width > 1 and rect.height > 1 and rect.colliderect(viewport)
 
     def handle_event(self, event):
         self.layout()
@@ -210,6 +360,13 @@ class SetupScreen:
 
         if event.type == pygame.MOUSEWHEEL:
             mouse_position = pygame.mouse.get_pos()
+            if self.board_settings_viewport.collidepoint(mouse_position):
+                step = max(24, self.metrics["body"] * 2)
+                self.board_scroll = max(
+                    0, min(self.board_max_scroll, self.board_scroll - event.y * step)
+                )
+                self.layout()
+                return
             for player in (1, 2):
                 viewport = self.parameter_viewports.get(player)
                 if viewport is not None and viewport.collidepoint(mouse_position):
@@ -224,13 +381,27 @@ class SetupScreen:
 
         self.start_button.handle_event(event)
         self.exit_button.handle_event(event)
-        self.board_size_input.handle_event(event)
-        self.win_length_input.handle_event(event)
-        if self.simulation_visible:
+
+        viewport = self.board_settings_viewport
+        if self._is_visible(self.board_size_input.rect, viewport):
+            self.board_size_input.handle_event(event)
+        if self._is_visible(self.win_length_input.rect, viewport):
+            self.win_length_input.handle_event(event)
+        if self.simulation_visible and self._is_visible(self.num_games_input.rect, viewport):
             self.num_games_input.handle_event(event)
+
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if viewport.collidepoint(event.pos):
+                for option_buttons in self.board_option_buttons.values():
+                    for button in option_buttons.values():
+                        if button.handle_event(event):
+                            return
+
         for player in (1, 2):
+            parameter_viewport = self.parameter_viewports[player]
             for field in self.parameter_inputs[player].values():
-                field.handle_event(event)
+                if self._is_visible(field.rect, parameter_viewport):
+                    field.handle_event(event)
 
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             for player, rect in self.agent_button_rects.items():
@@ -243,10 +414,8 @@ class SetupScreen:
         panel = relative_rect(self.surface, 0.19, 0.12, 0.62, 0.76)
         pad = panel.width * 0.07
         list_rect = pygame.Rect(
-            round(panel.x + pad),
-            round(panel.y + panel.height * 0.22),
-            round(panel.width - 2 * pad),
-            round(panel.height * 0.66),
+            round(panel.x + pad), round(panel.y + panel.height * 0.22),
+            round(panel.width - 2 * pad), round(panel.height * 0.66),
         )
         return panel, list_rect
 
@@ -258,11 +427,10 @@ class SetupScreen:
             self.picker_scroll = max(0, self.picker_scroll - event.y)
             return
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-            panel, _ = self._picker_geometry()
+            panel, list_rect = self._picker_geometry()
             if not panel.collidepoint(event.pos):
                 self.picker_for = None
                 return
-            _, list_rect = self._picker_geometry()
             if not list_rect.collidepoint(event.pos):
                 return
             for key, item_rect in self.picker_item_rects:
@@ -360,46 +528,37 @@ class SetupScreen:
                       m["tiny"], p["muted"])
 
     def _draw_board_card(self):
-        p = self.palette
-        m = self.metrics
         rect = self.card_rects[3]
         self._draw_card_heading(rect, "BOARD SETTINGS")
-        pad = round(rect.width * 0.07)
-        content_x = rect.x + pad
-        content_w = rect.width - 2 * pad
+        viewport = self.board_settings_viewport
+        self.surface.set_clip(viewport)
 
-        draw_text(self.surface, self.fonts, "Board size (5–20)",
-                  (content_x, rect.y + round(rect.height * 0.15)),
-                  m["small"], p["text"])
-        self.board_size_input.draw(self.surface, self.fonts, p, m["body"])
-        draw_text(self.surface, self.fonts, "Consecutive pieces to win",
-                  (content_x, rect.y + round(rect.height * 0.325)),
-                  m["small"], p["text"])
-        self.win_length_input.draw(self.surface, self.fonts, p, m["body"])
+        for value, y, color, font_size, bold in self.board_label_positions.values():
+            draw_text(
+                self.surface, self.fonts, value,
+                (viewport.x, y), font_size, color,
+                bold, max_width=viewport.width,
+            )
 
+        self.board_size_input.draw(self.surface, self.fonts, self.palette, self.metrics["body"])
+        self.win_length_input.draw(self.surface, self.fonts, self.palette, self.metrics["body"])
         if self.simulation_visible:
-            simulation_top = rect.y + round(rect.height * 0.51)
-            draw_text(self.surface, self.fonts, "SIMULATION",
-                      (content_x, simulation_top), m["small"], p["accent"], True)
-            draw_text(self.surface, self.fonts, "Both players are bots. Run consecutive matches.",
-                      (content_x, simulation_top + round(rect.height * 0.055)),
-                      m["tiny"], p["muted"], max_width=content_w)
-            draw_text(self.surface, self.fonts, "Number of games",
-                      (content_x, simulation_top + round(rect.height * 0.105)),
-                      m["small"], p["text"])
-            self.num_games_input.draw(self.surface, self.fonts, p, m["body"])
-            plugin_y = rect.y + round(rect.height * 0.77)
-        else:
-            draw_text(self.surface, self.fonts, "AGENT PLUGINS",
-                      (content_x, rect.y + round(rect.height * 0.55)),
-                      m["small"], p["accent"], True)
-            plugin_y = rect.y + round(rect.height * 0.62)
+            self.num_games_input.draw(self.surface, self.fonts, self.palette, self.metrics["body"])
+            mouse_pos = pygame.mouse.get_pos()
+            for option_buttons in self.board_option_buttons.values():
+                for button in option_buttons.values():
+                    button.draw(self.surface, self.fonts, mouse_pos)
 
-        draw_text(self.surface, self.fonts, f"{len(self.registry.all())} agents registered",
-                  (content_x, plugin_y), m["small"], p["text"])
-        draw_text(self.surface, self.fonts, "Add an agent module in agents/ to extend the list.",
-                  (content_x, plugin_y + round(rect.height * 0.055)),
-                  m["tiny"], p["muted"], max_width=content_w)
+        self.surface.set_clip(None)
+        if self.board_max_scroll > 0:
+            track = pygame.Rect(viewport.right - 3, viewport.y, 3, viewport.height)
+            pygame.draw.rect(self.surface, self.palette["border"], track, border_radius=2)
+            thumb_height = max(18, round(viewport.height * viewport.height /
+                                          max(viewport.height, self.board_content_height)))
+            scroll_ratio = self.board_scroll / self.board_max_scroll
+            thumb_y = viewport.y + round((viewport.height - thumb_height) * scroll_ratio)
+            thumb = pygame.Rect(track.x, thumb_y, track.width, thumb_height)
+            pygame.draw.rect(self.surface, self.palette["accent"], thumb, border_radius=2)
 
     def _draw_picker(self):
         width, height = self.surface.get_size()
@@ -417,10 +576,11 @@ class SetupScreen:
         row_h = max(1, round(list_rect.height * 0.16))
         gap = max(1, round(list_rect.height * 0.025))
         total_step = row_h + gap
-        max_scroll = max(0, len(specs) - max(1, list_rect.height // total_step))
+        visible_count = max(1, list_rect.height // total_step)
+        max_scroll = max(0, len(specs) - visible_count)
         self.picker_scroll = min(self.picker_scroll, max_scroll)
         self.surface.set_clip(list_rect)
-        for visible_index, spec in enumerate(specs[self.picker_scroll:]):
+        for visible_index, spec in enumerate(specs[self.picker_scroll:self.picker_scroll + visible_count + 1]):
             item_y = list_rect.y + visible_index * total_step
             item_rect = pygame.Rect(list_rect.x, item_y, list_rect.width, row_h)
             self.picker_item_rects.append((spec.key, item_rect))

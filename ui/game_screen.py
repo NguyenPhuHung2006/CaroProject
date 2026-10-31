@@ -34,6 +34,12 @@ class GameScreen:
         }
         self.simulation = bool(config.get("simulation", False))
         self.num_games = max(1, int(config.get("num_games", 1))) if self.simulation else 1
+        # Simulation flow controls are configurable from the setup screen.
+        # Defaults preserve the original fully automatic behavior.
+        self.auto_start_next_match = bool(config.get("auto_start_next_match", True))
+        self.auto_bot_moves = bool(config.get("auto_bot_moves", True))
+        self.awaiting_next_match = False
+        self.waiting_for_bot_step = False
         self.completed_games = 0
         self.matches: list[dict] = []
         self.scores = {
@@ -143,6 +149,8 @@ class GameScreen:
         self.move_warning_until = 0.0
         self.pending = None
         self.pending_player = None
+        self.awaiting_next_match = False
+        self.waiting_for_bot_step = False
         self.next_move_at = time.monotonic() + (0.20 if self.simulation else 0.0)
         self.status = self._turn_status()
 
@@ -216,6 +224,7 @@ class GameScreen:
             "result": result,
             "history": deepcopy(self.state.history),
             "board": deepcopy(self.state.board),
+            "winning_line": deepcopy(self.state.winning_line),
         }
 
     def _build_match_record(self, status="completed", result_override=None):
@@ -248,6 +257,7 @@ class GameScreen:
             "players": players,
             "history": deepcopy(self.state.history),
             "board": deepcopy(self.state.board),
+            "winning_line": deepcopy(self.state.winning_line),
         }
 
     def _record_finished_match(self):
@@ -267,6 +277,7 @@ class GameScreen:
         self.match_recorded = True
         self.completed_games += 1
 
+        self.waiting_for_bot_step = False
         if self.completed_games >= self.num_games:
             self._finish_simulation()
         else:
@@ -274,13 +285,23 @@ class GameScreen:
                 result = "DRAW"
             else:
                 result = f"PLAYER {winner} WINS"
-            self.status = (
-                f"{result}  |  Starting match {self.completed_games + 1}/{self.num_games}..."
+
+            next_match_message = (
+                f"{result}  |  Match {self.completed_games + 1}/{self.num_games} is ready"
             )
-            self.next_match_at = time.monotonic() + 0.65
+            if self.auto_start_next_match:
+                self.status = f"{next_match_message} — starting automatically..."
+                self.awaiting_next_match = False
+                self.next_match_at = time.monotonic() + 0.65
+            else:
+                self.status = f"{next_match_message} — press ENTER to start"
+                self.awaiting_next_match = True
+                self.next_match_at = None
 
     def _finish_simulation(self):
         self.simulation_finished = True
+        self.awaiting_next_match = False
+        self.waiting_for_bot_step = False
         self.next_match_at = None
         try:
             path = self._save_simulation_snapshot("completed", include_current=False)
@@ -313,6 +334,8 @@ class GameScreen:
             "completed_games": self.completed_games,
             "board_size": self.config["board_size"],
             "win_length": self.config["win_length"],
+            "auto_start_next_match": self.auto_start_next_match,
+            "auto_bot_moves": self.auto_bot_moves,
             "players": players,
             "scores": deepcopy(self.scores),
             "matches": match_records,
@@ -335,6 +358,20 @@ class GameScreen:
         self.exit_button.handle_event(event)
         self.save_button.handle_event(event)
         self.details_button.handle_event(event)
+
+        if event.type == pygame.KEYDOWN and event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+            if self.simulation and self.awaiting_next_match:
+                self.awaiting_next_match = False
+                self.next_match_at = time.monotonic()
+                self.status = (
+                    f"Starting match {self.completed_games + 1}/{self.num_games}..."
+                )
+                return
+            if self.simulation and self.waiting_for_bot_step:
+                self.waiting_for_bot_step = False
+                self.next_move_at = time.monotonic()
+                self.status = self._turn_status()
+                return
 
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             if (self.state.is_over or self.pending is not None or self.ai_error
@@ -363,12 +400,14 @@ class GameScreen:
                 self.status = "Agent failed — check the adapter code."
 
         now = time.monotonic()
-        if self.simulation and self.next_match_at is not None and now >= self.next_match_at:
+        if (self.simulation and not self.awaiting_next_match
+                and self.next_match_at is not None and now >= self.next_match_at):
             self.match_number = self.completed_games + 1
             self.next_match_at = None
             self._start_match()
 
         if (not self.state.is_over and not self.simulation_finished
+                and not self.awaiting_next_match and not self.waiting_for_bot_step
                 and self.pending is None and self.ai_error is None and now >= self.next_move_at):
             player = self.state.current_player
             if not self.agent_specs[player].is_human:
@@ -456,8 +495,18 @@ class GameScreen:
             else:
                 self.status = "DRAW!" if self.state.winner == 0 else f"PLAYER {self.state.winner} WINS!"
         else:
-            self.status = self._turn_status()
-            self.next_move_at = time.monotonic() + (0.055 if self.simulation else 0.015)
+            if self.simulation and not self.auto_bot_moves:
+                # Pause after each bot move. Enter authorizes the next bot turn.
+                self.waiting_for_bot_step = True
+                self.next_move_at = float("inf")
+                next_player = self.state.current_player
+                self.status = (
+                    f"Player {next_player} ({self.agent_specs[next_player].name}) is ready — "
+                    "press ENTER for its move"
+                )
+            else:
+                self.status = self._turn_status()
+                self.next_move_at = time.monotonic() + (0.055 if self.simulation else 0.015)
         return True
 
     def _board_geometry(self):
