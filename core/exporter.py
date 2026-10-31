@@ -6,18 +6,8 @@ import re
 from typing import Any
 
 
-def _format_board(board: list[list[int]]) -> list[str]:
-    symbols = {0: ".", 1: "X", 2: "O"}
-    return [" ".join(symbols.get(value, "?") for value in row) for row in board]
-
-
 def _numbered_report_path(prefix: str, output_dir: str) -> Path:
-    """Return the next unused ``<prefix>_<number>.txt`` path.
-
-    Normal games and simulation batches have separate numeric sequences:
-    ``caro_game_0.txt`` and ``caro_simulation_0.txt``. The timestamp remains
-    inside each report, not in the filename.
-    """
+    """Return the next unused ``<prefix>_<number>.txt`` path."""
     folder = Path(output_dir)
     folder.mkdir(parents=True, exist_ok=True)
     pattern = re.compile(rf"^{re.escape(prefix)}_(\d+)\.txt$")
@@ -30,20 +20,55 @@ def _numbered_report_path(prefix: str, output_dir: str) -> Path:
 
     next_index = highest_index + 1
     candidate = folder / f"{prefix}_{next_index}.txt"
-    # Avoid overwriting if another save appears after the directory scan.
     while candidate.exists():
         next_index += 1
         candidate = folder / f"{prefix}_{next_index}.txt"
     return candidate
 
 
-def _format_position_sequence(positions: list[tuple[int, int]]) -> str:
-    """Format zero-based board coordinates as one-based (row, col) positions."""
-    return " -> ".join(f"({row + 1}, {col + 1})" for row, col in positions)
+def _format_board_rows(board: list[list[int]], winning_line=None) -> list[str]:
+    """Format a board, optionally hiding pieces outside the winning sequence."""
+    symbols = {0: ".", 1: "X", 2: "O"}
+    winning_cells = set(winning_line or [])
+    rows: list[str] = []
+
+    for row_index, row in enumerate(board):
+        formatted = []
+        for col_index, value in enumerate(row):
+            if winning_line is not None and (row_index, col_index) not in winning_cells:
+                value = 0
+            formatted.append(symbols.get(value, "?"))
+        rows.append(" ".join(formatted))
+    return rows
+
+
+def _format_board_comparison(board: list[list[int]], winning_line=None) -> list[str]:
+    """Render the full board and winning pieces only, in aligned columns."""
+    winning_line = winning_line or []
+    full_rows = _format_board_rows(board)
+    winning_rows = _format_board_rows(board, winning_line=winning_line)
+    column_width = max(
+        len("FULL BOARD"), max((len(row) for row in full_rows), default=0)
+    )
+    gap = "     "
+
+    lines = [
+        "FULL BOARD".ljust(column_width) + gap + "WINNING PIECES ONLY",
+        "-" * max(column_width, len("FULL BOARD"))
+        + gap + "-" * len("WINNING PIECES ONLY"),
+    ]
+    for full_row, winning_row in zip(full_rows, winning_rows):
+        lines.append(full_row.ljust(column_width) + gap + winning_row)
+
+    if not full_rows:
+        lines.append("(No board recorded)")
+    elif not winning_line:
+        lines.append(" " * (column_width + len(gap)) + "(No winning sequence recorded)")
+    return lines
 
 
 def save_game(game_data: dict[str, Any], output_dir: str = "game_logs") -> Path:
-    """Save one normal game, including settings, statistics, moves and final board."""
+    """Save one normal game, including settings, statistics, and board views."""
     path = _numbered_report_path("caro_game", output_dir)
     lines = [
         "CARO / GOMOKU GAME REPORT",
@@ -66,24 +91,29 @@ def save_game(game_data: dict[str, Any], output_dir: str = "game_logs") -> Path:
             f"Statistics: {player.get('statistics', {})}",
             "",
         ])
+
     lines.extend(["RESULT", "-" * 72, game_data.get("result", "Game unfinished"), ""])
-    lines.extend(["MOVE HISTORY", "-" * 72])
-    for index, move in enumerate(game_data.get("history", []), start=1):
-        lines.append(
-            f"{index:>3}. Player {move['player']} -> row={move['row'] + 1}, "
-            f"col={move['col'] + 1} | time_decide={move.get('time_decide', 'N/A')} | "
-            f"stats={move.get('stats', {})}"
-        )
-    if not game_data.get("history"):
-        lines.append("No moves have been made.")
-    lines.extend(["", "FINAL BOARD", "-" * 72])
-    lines.extend(_format_board(game_data.get("board", [])))
-    winning_line = game_data.get("winning_line", [])
-    lines.extend(["", "CONSECUTIVE WINNING POSITIONS", "-" * 72])
-    if winning_line:
-        lines.append(_format_position_sequence(winning_line))
+    if game_data.get("store_detailed_log", True):
+        lines.extend(["MOVE HISTORY", "-" * 72])
+        for index, move in enumerate(game_data.get("history", []), start=1):
+            lines.append(
+                f"{index:>3}. Player {move['player']} -> row={move['row'] + 1}, "
+                f"col={move['col'] + 1} | time_decide={move.get('time_decide', 'N/A')} | "
+                f"stats={move.get('stats', {})}"
+            )
+        if not game_data.get("history"):
+            lines.append("No moves have been made.")
     else:
-        lines.append("No winning sequence (draw, unfinished game, or no recorded win).")
+        lines.extend([
+            "MOVE HISTORY",
+            "-" * 72,
+            "Not stored (disabled in the game settings).",
+        ])
+
+    lines.extend(["", "FINAL BOARD COMPARISON", "-" * 72])
+    lines.extend(_format_board_comparison(
+        game_data.get("board", []), game_data.get("winning_line", [])
+    ))
     path.write_text("\n".join(lines), encoding="utf-8")
     return path
 
@@ -96,6 +126,7 @@ def save_simulation(simulation_data: dict[str, Any], output_dir: str = "game_log
     records = simulation_data.get("matches", [])
     target_games = simulation_data.get("num_games", len(records))
     completed_games = simulation_data.get("completed_games", len(records))
+    store_detailed_log = bool(simulation_data.get("store_detailed_log", True))
 
     lines = [
         "CARO / GOMOKU SIMULATION REPORT",
@@ -111,6 +142,7 @@ def save_simulation(simulation_data: dict[str, Any], output_dir: str = "game_log
         f"Board size: {simulation_data['board_size']} x {simulation_data['board_size']}",
         f"Consecutive pieces to win: {simulation_data['win_length']}",
         f"Automatic: {'Yes' if simulation_data.get('automatic', simulation_data.get('auto_start_next_match', True)) else 'No (press Enter between bot moves and matches)'}",
+        f"Store detailed log: {'Yes' if store_detailed_log else 'No'}",
         "",
         "AGENTS AND TOTAL RESULTS",
         "-" * 78,
@@ -130,6 +162,8 @@ def save_simulation(simulation_data: dict[str, Any], output_dir: str = "game_log
 
     lines.extend(["DETAIL OF EVERY MATCH", "=" * 78])
     for match in records:
+        history = match.get("history", [])
+        move_count = match.get("move_count", len(history))
         lines.extend([
             "",
             f"MATCH #{match['match_number']}",
@@ -137,36 +171,38 @@ def save_simulation(simulation_data: dict[str, Any], output_dir: str = "game_log
             f"Status: {match.get('status', 'completed')}",
             f"Result: {match.get('result', 'unfinished')}",
             f"Winner: {match.get('winner', 'unknown')}",
-            f"Moves: {len(match.get('history', []))}",
+            f"Moves: {move_count}",
             f"Started: {match.get('started_at', 'N/A')}",
             f"Finished: {match.get('finished_at', 'N/A')}",
         ])
         for player_id in (1, 2):
             detail = match.get("players", {}).get(str(player_id), {})
+            stat = detail.get("statistics", {})
             lines.append(
                 f"Player {player_id} ({detail.get('agent_name', 'Unknown')}): "
-                f"moves={detail.get('statistics', {}).get('turns', 0)}, "
-                f"total_time_decide={detail.get('statistics', {}).get('total_time_decide', 0.0):.6f}s, "
-                f"last_stats={detail.get('statistics', {}).get('last_stats', {})}"
+                f"moves={stat.get('turns', 0)}, "
+                f"total_time_decide={stat.get('total_time_decide', 0.0):.6f}s, "
+                f"last_stats={stat.get('last_stats', {})}"
             )
-        lines.extend(["", "Move history:"])
-        for move_index, move in enumerate(match.get("history", []), start=1):
-            lines.append(
-                f"  {move_index:>3}. Player {move['player']} -> "
-                f"row={move['row'] + 1}, col={move['col'] + 1} | "
-                f"time_decide={move.get('time_decide', 'N/A')} | "
-                f"stats={move.get('stats', {})}"
-            )
-        if not match.get("history"):
-            lines.append("  No moves were made.")
-        lines.extend(["", "Final board:"])
-        lines.extend("  " + row for row in _format_board(match.get("board", [])))
-        winning_line = match.get("winning_line", [])
-        lines.extend(["", "Consecutive winning positions (row, col; 1-based):"])
-        if winning_line:
-            lines.append("  " + _format_position_sequence(winning_line))
+
+        if store_detailed_log:
+            lines.extend(["", "Move history:"])
+            for move_index, move in enumerate(history, start=1):
+                lines.append(
+                    f"  {move_index:>3}. Player {move['player']} -> "
+                    f"row={move['row'] + 1}, col={move['col'] + 1} | "
+                    f"time_decide={move.get('time_decide', 'N/A')} | "
+                    f"stats={move.get('stats', {})}"
+                )
+            if not history:
+                lines.append("  No moves were recorded.")
         else:
-            lines.append("  No winning sequence (draw, unfinished match, or no recorded win).")
+            lines.extend(["", "Move history: Not stored (disabled in simulation settings)."])
+
+        lines.extend(["", "Final board comparison:"])
+        lines.extend("  " + row for row in _format_board_comparison(
+            match.get("board", []), match.get("winning_line", [])
+        ))
 
     path.write_text("\n".join(lines), encoding="utf-8")
     return path

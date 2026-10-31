@@ -45,6 +45,9 @@ class SetupScreen:
 
         # A single switch controls both automatic bot moves and automatic next matches.
         self.automatic = True
+        # Detailed simulation logs include the move-by-move history. The board,
+        # result, and per-agent summary statistics are always written.
+        self.store_detailed_log = True
         self.board_scroll = 0
         self.board_settings_viewport = pygame.Rect(0, 0, 1, 1)
         self.board_content_height = 0
@@ -105,6 +108,10 @@ class SetupScreen:
         self.automatic = value
         self.layout()
 
+    def _set_store_detailed_log(self, value: bool):
+        self.store_detailed_log = value
+        self.layout()
+
     def _start(self):
         try:
             board_size = int(self.board_size_input.value)
@@ -138,6 +145,10 @@ class SetupScreen:
                 "simulation": simulation,
                 "num_games": num_games,
                 "automatic": self.automatic,
+                # This is a simulation-only option. Normal games keep their
+                # existing detailed move history regardless of the last
+                # simulation setting selected in this setup session.
+                "store_detailed_log": self.store_detailed_log if simulation else True,
             })
         except (ValueError, KeyError) as error:
             self.notice = str(error)
@@ -195,6 +206,17 @@ class SetupScreen:
             add_field("num_games")
 
             cursor += gap
+            add_label("detailed_log_label", "STORE DETAILED LOG", self.palette["accent"], True)
+            add_label(
+                "detailed_log_description",
+                "Yes: save every move. No: omit move history from the TXT report.",
+                self.palette["muted"],
+                False,
+                max(label_h, round(rect.height * 0.065)),
+            )
+            option_offsets["detailed_log"] = cursor
+            cursor += button_h + gap
+
             add_label("automatic_label", "AUTOMATIC", self.palette["accent"], True)
             add_label(
                 "automatic_description",
@@ -268,6 +290,28 @@ class SetupScreen:
                     callback=lambda: self._set_automatic(False),
                     fill=self.palette["green"] if not self.automatic else (38, 54, 77),
                     hover=(58, 170, 132) if not self.automatic else (49, 69, 98),
+                    font_size=self.metrics["small"],
+                    radius=self.metrics["radius"],
+                ),
+            }
+            detailed_log_y = scrolled_y(option_offsets["detailed_log"])
+            self.board_option_buttons["detailed_log"] = {
+                True: Button(
+                    rect=(buttons_x, detailed_log_y, button_width, button_h),
+                    text="YES",
+                    callback=lambda: self._set_store_detailed_log(True),
+                    fill=self.palette["green"] if self.store_detailed_log else (38, 54, 77),
+                    hover=(58, 170, 132) if self.store_detailed_log else (49, 69, 98),
+                    font_size=self.metrics["small"],
+                    radius=self.metrics["radius"],
+                ),
+                False: Button(
+                    rect=(buttons_x + button_width + button_gap, detailed_log_y,
+                          button_width, button_h),
+                    text="NO",
+                    callback=lambda: self._set_store_detailed_log(False),
+                    fill=self.palette["green"] if not self.store_detailed_log else (38, 54, 77),
+                    hover=(58, 170, 132) if not self.store_detailed_log else (49, 69, 98),
                     font_size=self.metrics["small"],
                     radius=self.metrics["radius"],
                 ),

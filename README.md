@@ -26,6 +26,10 @@ separate from the agents' search logic.
   - **Yes**: both bots play continuously, and each next match starts automatically.
   - **No**: press Enter after every bot move to authorize the opponent's move,
     and press Enter again after a completed match to start the next one.
+- Bot-vs-bot simulation setup also includes **Store detailed log** (default: Yes).
+  - **Yes**: save every move, its position, decision time, and agent statistics.
+  - **No**: omit move-by-move history from the TXT file while retaining match
+    results, move counts, per-agent aggregate statistics, and final boards.
 - Both Player 1 and Player 2 cards have independent scrollable content areas.
   The agent selector, description, and parameter list scroll together, using a
   scrollbar styled like the Board Settings / Simulation scrollbar. This supports
@@ -43,9 +47,12 @@ separate from the agents' search logic.
   report category. The save timestamp remains inside the TXT file, not in its
   filename.
 - Reports include agent names and parameters, scoreboard totals, every match's
-  result, move history, per-move decision time and agent statistics, each
-  match's final/current board, and (for a win) the ordered consecutive winning
-  positions below the board. Coordinates in the report are 1-based `(row, col)`.
+  result, per-agent aggregate statistics, and a side-by-side final-board view:
+  the complete board on the left and only the consecutive winning pieces on
+  the right. When **Store detailed log** is Yes, reports also include the
+  move history, per-move decision time, and agent statistics. The separate
+  winning-position sequence is not printed because the right-hand board view
+  shows those pieces directly.
 - Agent details overlay, recent moves, restart, exit and save controls.
 
 ## Run

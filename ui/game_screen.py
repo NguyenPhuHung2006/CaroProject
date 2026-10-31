@@ -40,6 +40,9 @@ class GameScreen:
             "automatic",
             config.get("auto_start_next_match", config.get("auto_bot_moves", True)),
         ))
+        # Move history is optional for simulation reports. Keep it enabled by
+        # default for backward compatibility with older setup configurations.
+        self.store_detailed_log = bool(config.get("store_detailed_log", True))
         self.awaiting_next_match = False
         self.waiting_for_bot_step = False
         self.completed_games = 0
@@ -224,7 +227,9 @@ class GameScreen:
             "win_length": self.state.win_length,
             "players": players,
             "result": result,
-            "history": deepcopy(self.state.history),
+            "history": deepcopy(self.state.history) if self.store_detailed_log else [],
+            "move_count": len(self.state.history),
+            "store_detailed_log": self.store_detailed_log,
             "board": deepcopy(self.state.board),
             "winning_line": deepcopy(self.state.winning_line),
         }
@@ -257,7 +262,11 @@ class GameScreen:
             "board_size": self.state.board_size,
             "win_length": self.state.win_length,
             "players": players,
-            "history": deepcopy(self.state.history),
+            # Don't retain per-move details in completed simulation records if
+            # the user disabled detailed logging. GameState still keeps its
+            # live history for gameplay and the on-screen recent-move panel.
+            "history": deepcopy(self.state.history) if self.store_detailed_log else [],
+            "move_count": len(self.state.history),
             "board": deepcopy(self.state.board),
             "winning_line": deepcopy(self.state.winning_line),
         }
@@ -337,6 +346,7 @@ class GameScreen:
             "board_size": self.config["board_size"],
             "win_length": self.config["win_length"],
             "automatic": self.automatic,
+            "store_detailed_log": self.store_detailed_log,
             "players": players,
             "scores": deepcopy(self.scores),
             "matches": match_records,
