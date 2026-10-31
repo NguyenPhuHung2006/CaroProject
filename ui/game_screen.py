@@ -34,10 +34,12 @@ class GameScreen:
         }
         self.simulation = bool(config.get("simulation", False))
         self.num_games = max(1, int(config.get("num_games", 1))) if self.simulation else 1
-        # Simulation flow controls are configurable from the setup screen.
-        # Defaults preserve the original fully automatic behavior.
-        self.auto_start_next_match = bool(config.get("auto_start_next_match", True))
-        self.auto_bot_moves = bool(config.get("auto_bot_moves", True))
+        # One Automatic setting controls both bot-turn pacing and next-match pacing.
+        # Fall back to older config keys so previously saved configs remain compatible.
+        self.automatic = bool(config.get(
+            "automatic",
+            config.get("auto_start_next_match", config.get("auto_bot_moves", True)),
+        ))
         self.awaiting_next_match = False
         self.waiting_for_bot_step = False
         self.completed_games = 0
@@ -289,7 +291,7 @@ class GameScreen:
             next_match_message = (
                 f"{result}  |  Match {self.completed_games + 1}/{self.num_games} is ready"
             )
-            if self.auto_start_next_match:
+            if self.automatic:
                 self.status = f"{next_match_message} — starting automatically..."
                 self.awaiting_next_match = False
                 self.next_match_at = time.monotonic() + 0.65
@@ -334,8 +336,7 @@ class GameScreen:
             "completed_games": self.completed_games,
             "board_size": self.config["board_size"],
             "win_length": self.config["win_length"],
-            "auto_start_next_match": self.auto_start_next_match,
-            "auto_bot_moves": self.auto_bot_moves,
+            "automatic": self.automatic,
             "players": players,
             "scores": deepcopy(self.scores),
             "matches": match_records,
@@ -495,7 +496,7 @@ class GameScreen:
             else:
                 self.status = "DRAW!" if self.state.winner == 0 else f"PLAYER {self.state.winner} WINS!"
         else:
-            if self.simulation and not self.auto_bot_moves:
+            if self.simulation and not self.automatic:
                 # Pause after each bot move. Enter authorizes the next bot turn.
                 self.waiting_for_bot_step = True
                 self.next_move_at = float("inf")

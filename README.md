@@ -22,15 +22,14 @@ separate from the agents' search logic.
   persistent red error and pause agent execution so an illegal move is never
   silently accepted.
 - When both selected players are bots, a scrollable Simulation section appears.
-  Enter the number of games and configure two independent Yes/No options:
-  - **Automatically start the next game?** Default: Yes. If No, the completed
-    match remains on screen until Enter is pressed.
-  - **Let the next bot move without Enter?** Default: Yes. If No, the first bot
-    move in each match starts normally, then each following bot move waits for
-    Enter before it is submitted.
-- The two simulation options work independently. For example, the next match
-  can start automatically while each bot move still requires Enter, or the
-  next match can wait for Enter while moves within a match remain automatic.
+  Enter the number of games and choose one **Automatic** Yes/No option (default: Yes).
+  - **Yes**: both bots play continuously, and each next match starts automatically.
+  - **No**: press Enter after every bot move to authorize the opponent's move,
+    and press Enter again after a completed match to start the next one.
+- Both Player 1 and Player 2 cards have independent scrollable content areas.
+  The agent selector, description, and parameter list scroll together, using a
+  scrollbar styled like the Board Settings / Simulation scrollbar. This supports
+  agents that expose many parameters.
 - Player 1 and Player 2 have separate win/loss/tie totals, including when both
   players use the same agent class.
 - Simulation reports are automatically saved when all games finish, when the
@@ -127,3 +126,7 @@ No UI files need to be modified when adding an agent.
   Replace `core/game_state.py` if your project uses different Caro rules.
 - The simulation score is tracked by player slot (P1/P2), not only by agent
   name, so using the same agent on both sides remains unambiguous.
+
+## Setup screen scrolling and simulation automation
+
+Mouse-wheel scrolling works while the pointer is over either player card or the Board Settings panel. All three areas use the same slim scrollbar style. The bot-vs-bot **Automatic** setting defaults to Yes; choosing No requires Enter after each bot move and after each completed match.
