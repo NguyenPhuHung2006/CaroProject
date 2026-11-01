@@ -1,8 +1,3 @@
-"""Temporary random-move Minimax adapter.
-
-Replace choose_move() with your actual Minimax call when the UI is ready.
-The UI does not implement or depend on a search tree here.
-"""
 from random import choice
 
 from core.agent_registry import AgentSpec, ParameterSpec

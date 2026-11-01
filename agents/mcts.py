@@ -1,8 +1,3 @@
-"""Temporary random-move MCTS adapter.
-
-Replace choose_move() with your actual MCTS call when the UI is ready.
-The UI does not implement or depend on an MCTS tree here.
-"""
 from random import choice
 
 from core.agent_registry import AgentSpec, ParameterSpec
