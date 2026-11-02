@@ -23,12 +23,10 @@ class BitBoardManager:
     def get_opponent_pos(self, new_board: list[list[int]], player: int, save_bits: bool = True) -> tuple[int, int]:
         new_board_bit, new_player_bit = self.convert_bitboard(new_board, player)
         mask_bit = new_board_bit ^ self.board_bit
-        
         if mask_bit == 0 or mask_bit & (mask_bit - 1):
             raise ValueError("Expected exactly one new move")
         
         mask_index = mask_bit.bit_length() - 1
-        
         r, c = mask_index // self.stride, mask_index % self.stride
         if save_bits:
             self.board_bit = new_board_bit
@@ -54,7 +52,6 @@ class BitBoardManager:
         
         mask_index = c + r * self.stride
         mask_bit = 1 << mask_index
-        
         if board_bit & mask_bit:
             raise ValueError(f"Cell ({r+1}, {c+1}) is already occupied")
         
@@ -70,7 +67,6 @@ class BitBoardManager:
                 bit = bit & (bit >> d)
                 if bit == 0:
                     break
-                
             if bit != 0:
                 return True
 
@@ -97,7 +93,6 @@ class BitBoardManager:
             expanded |= expanded >> (stride + 1)
             expanded |= expanded << (stride - 1)
             expanded |= expanded >> (stride - 1)
-            
             expanded &= self.board_mask
 
         candidates = expanded & ~board_bit
@@ -106,10 +101,8 @@ class BitBoardManager:
         while candidates:
             mask_bit = candidates & -candidates
             mask_index = mask_bit.bit_length() - 1
-
             r, c = mask_index // self.stride, mask_index % self.stride
             moves.append((r, c))
-
             candidates ^= mask_bit
 
         return moves
