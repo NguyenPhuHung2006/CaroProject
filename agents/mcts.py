@@ -141,11 +141,11 @@ class MCTSAgent:
             
         next_board_bit, next_player_bit = self.bitboard_manager.play_move(board_bit, player_bit, next_move, is_agent_turn)
         if child_node is None:
-            child_node = self.bitboard_manager.get_node_from_table(next_board_bit, next_player_bit)
+            child_node = self.bitboard_manager.get_element_from_table(next_board_bit, next_player_bit)
             if child_node is None:
                 candidate_moves = self.bitboard_manager.get_candidate_moves(next_board_bit)
                 child_node = MCTSNode(candidate_moves)
-                self.bitboard_manager.set_node_to_table(next_board_bit, next_player_bit, child_node)
+                self.bitboard_manager.set_element_to_table(next_board_bit, next_player_bit, child_node)
             node.children.append((next_move, child_node))
         
         state = self.simulate(child_node, next_board_bit, next_player_bit, win_length, not is_agent_turn)
@@ -163,7 +163,7 @@ class MCTSAgent:
             self.root = MCTSNode(candidate_moves)
         else:
             board_bit, player_bit, _ = self.bitboard_manager.convert_bitboard(board, player)
-            opponent_node = self.bitboard_manager.get_node_from_table(board_bit, player_bit)
+            opponent_node = self.bitboard_manager.get_element_from_table(board_bit, player_bit)
             if opponent_node:
                 self.root = opponent_node
             else:

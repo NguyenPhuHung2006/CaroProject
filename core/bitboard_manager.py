@@ -22,13 +22,13 @@ class BitBoardManager:
     def get_opponent_bit(self, board_bit: int, player_bit: int) -> int:
         return board_bit ^ player_bit
     
-    def get_node_from_table(self, board_bit: int, player_bit: int) -> int | None:
+    def get_element_from_table(self, board_bit: int, player_bit: int) -> int | None:
         hash_value = (board_bit, player_bit)
         return self.table.get(hash_value)
     
-    def set_node_to_table(self, board_bit: int, player_bit: int, node) -> None:
+    def set_element_to_table(self, board_bit: int, player_bit: int, element) -> None:
         hash_value = (board_bit, player_bit)
-        self.table[hash_value] = node
+        self.table[hash_value] = element
         
     def get_mask_bit(self, r: int, c: int):
         mask_index = c + r * self.stride
