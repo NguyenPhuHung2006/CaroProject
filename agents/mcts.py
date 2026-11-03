@@ -11,7 +11,7 @@ class MCTSNode:
         self.n_visits = 0
         self.n_wins = 0
         self.children = []
-        self.untried_moves = candidate_moves
+        self.candidate_moves = candidate_moves
         
     def compute_uct(self, C: float, n_prev_visits: int):
         exploitation = self.n_wins / self.n_visits
@@ -131,11 +131,11 @@ class MCTSAgent:
         
         next_move = None
         child_node = None
-        if node.untried_moves:
-            random_index = random.randrange(len(node.untried_moves))
-            next_move = node.untried_moves[random_index]
-            node.untried_moves[random_index], node.untried_moves[-1] = node.untried_moves[-1], node.untried_moves[random_index]
-            node.untried_moves.pop()
+        if node.candidate_moves:
+            random_index = random.randrange(len(node.candidate_moves))
+            next_move = node.candidate_moves[random_index]
+            node.candidate_moves[random_index], node.candidate_moves[-1] = node.candidate_moves[-1], node.candidate_moves[random_index]
+            node.candidate_moves.pop()
         else:
             child_node, next_move = node.get_max_uct(self.C)
             
