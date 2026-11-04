@@ -7,11 +7,11 @@ from core.bitboard_manager import BitBoardManager
 import math
 
 class MCTSNode:
-    def __init__(self, candidate_moves: list[tuple[int, int]]):
+    def __init__(self, untried_moves: list[tuple[int, int]]):
         self.n_visits = 0
         self.n_wins = 0
-        self.children = []
-        self.candidate_moves = candidate_moves
+        self.candidates = []
+        self.untried_moves = untried_moves
         
     def compute_uct(self, C: float, n_prev_visits: int):
         exploitation = self.n_wins / self.n_visits
@@ -24,17 +24,17 @@ class MCTSNode:
         best_move = None
         max_uct = -float("inf")
         count = 0
-        for move, child in self.children:
-            uct = child.compute_uct(C, self.n_visits)
+        for move, child_node in self.candidates:
+            uct = child_node.compute_uct(C, self.n_visits)
             if uct > max_uct:
                 max_uct = uct
-                node = child
+                node = child_node
                 best_move = move
                 count = 1
             elif abs(uct - max_uct) <= eps:
                 count += 1
                 if random.randrange(count) == 0:
-                    node = child
+                    node = child_node
                     best_move = move
         
         return node, best_move
@@ -43,16 +43,16 @@ class MCTSNode:
         best_move = None
         max_visit = -float("inf")
         count = 0
-        for move, child in self.children:
-            if child.n_visits > max_visit:
+        for move, child_node in self.candidates:
+            if child_node.n_visits > max_visit:
                 best_move = move
-                max_visit = child.n_visits
+                max_visit = child_node.n_visits
                 count = 1
-            elif child.n_visits == max_visit:
+            elif child_node.n_visits == max_visit:
                 count += 1
                 if random.randrange(count) == 0:
                     best_move = move
-                    max_visit = child.n_visits
+                    max_visit = child_node.n_visits
                     
         return best_move
 
@@ -131,11 +131,11 @@ class MCTSAgent:
         
         next_move = None
         child_node = None
-        if node.candidate_moves:
-            random_index = random.randrange(len(node.candidate_moves))
-            next_move = node.candidate_moves[random_index]
-            node.candidate_moves[random_index], node.candidate_moves[-1] = node.candidate_moves[-1], node.candidate_moves[random_index]
-            node.candidate_moves.pop()
+        if node.untried_moves:
+            random_index = random.randrange(len(node.untried_moves))
+            next_move = node.untried_moves[random_index]
+            node.untried_moves[random_index], node.untried_moves[-1] = node.untried_moves[-1], node.untried_moves[random_index]
+            node.untried_moves.pop()
         else:
             child_node, next_move = node.get_max_uct(self.C)
             
@@ -146,7 +146,7 @@ class MCTSAgent:
                 candidate_moves = self.bitboard_manager.get_candidate_moves(next_board_bit)
                 child_node = MCTSNode(candidate_moves)
                 self.bitboard_manager.set_element_to_table(next_board_bit, next_player_bit, child_node)
-            node.children.append((next_move, child_node))
+            node.candidates.append((next_move, child_node))
         
         state = self.simulate(child_node, next_board_bit, next_player_bit, win_length, not is_agent_turn)
         node.n_wins += self.REWARD_MAP[state]

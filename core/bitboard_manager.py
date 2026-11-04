@@ -3,7 +3,7 @@ class BitBoardManager:
         self.n_rows, self.n_cols = n_rows, n_cols
         self.stride = self.n_cols + 1
         self.board_mask = 0
-        self.table = {}
+        self.transposition_table = {}
         
     def convert_bitboard(self, board: list[list[int]], player: int) -> tuple[int, int, int]:
         board_bit, player_bit, board_mask = 0, 0, 0
@@ -24,11 +24,11 @@ class BitBoardManager:
     
     def get_element_from_table(self, board_bit: int, player_bit: int) -> int | None:
         hash_value = (board_bit, player_bit)
-        return self.table.get(hash_value)
+        return self.transposition_table.get(hash_value)
     
     def set_element_to_table(self, board_bit: int, player_bit: int, element) -> None:
         hash_value = (board_bit, player_bit)
-        self.table[hash_value] = element
+        self.transposition_table[hash_value] = element
         
     def get_mask_bit(self, r: int, c: int):
         mask_index = c + r * self.stride
