@@ -23,12 +23,12 @@ class BitBoardManager:
         return board_bit ^ player_bit
     
     def get_element_from_table(self, board_bit: int, player_bit: int) -> int | None:
-        hash_value = (board_bit, player_bit)
-        return self.transposition_table.get(hash_value)
+        key = (board_bit, player_bit)
+        return self.transposition_table.get(key)
     
     def set_element_to_table(self, board_bit: int, player_bit: int, element) -> None:
-        hash_value = (board_bit, player_bit)
-        self.transposition_table[hash_value] = element
+        key = (board_bit, player_bit)
+        self.transposition_table[key] = element
         
     def get_mask_bit(self, r: int, c: int):
         mask_index = c + r * self.stride
