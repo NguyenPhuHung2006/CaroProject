@@ -161,6 +161,7 @@ class MCTSAgent:
             self.bitboard_manager.board_mask = board_mask
             candidate_moves = self.bitboard_manager.get_candidate_moves(board_bit)
             self.root = MCTSNode(candidate_moves)
+            self.root.n_visits = 1
         else:
             board_bit, player_bit, _ = self.bitboard_manager.convert_bitboard(board, player)
             opponent_node = self.bitboard_manager.get_element_from_table(board_bit, player_bit)
@@ -169,6 +170,7 @@ class MCTSAgent:
             else:
                 candidate_moves = self.bitboard_manager.get_candidate_moves(board_bit)
                 self.root = MCTSNode(candidate_moves)
+                self.root.n_visits = 1
                         
         start_time = time.perf_counter()
         simulations = 0
