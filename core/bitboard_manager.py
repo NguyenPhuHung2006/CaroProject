@@ -1,3 +1,5 @@
+import random
+
 class BitBoardManager:    
     def __init__(self, n_rows: int, n_cols: int) -> None:
         self.n_rows, self.n_cols = n_rows, n_cols
@@ -71,12 +73,17 @@ class BitBoardManager:
         is_full = occupied_bit.bit_count() == self.n_rows * self.n_cols
         return is_full and (not self.is_win(player_bit, win_length)) and (not self.is_win(opponent_bit, win_length))
     
+    def is_terminal(self, board_bit: int, player_bit: int, win_length: int) -> bool:
+        return self.is_win(player_bit, win_length) \
+            or self.is_loss(board_bit, player_bit, win_length) \
+            or self.is_draw(board_bit, player_bit, win_length)
+    
     def can_play(self, board_bit: int, position: tuple[int, int]) -> bool:
         r, c = position
         mask_bit = self.get_mask_bit(r, c)
         return (board_bit & mask_bit) == 0
     
-    def get_candidate_moves(self, board_bit: int, radius: int = 1) -> list[tuple[int, int]]:
+    def get_candidate_moves(self, board_bit: int, radius: int = 1, shuffle: bool = False) -> list[tuple[int, int]]:
         if radius < 1:
             return []
 
@@ -103,5 +110,7 @@ class BitBoardManager:
             moves.append((r, c))
             candidates ^= mask_bit
 
+        if shuffle:
+            random.shuffle(moves)
         return moves
     
