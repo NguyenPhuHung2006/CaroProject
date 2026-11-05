@@ -63,7 +63,7 @@ class BitBoardManager:
 
         return False
     
-    def is_loss(self, board_bit: int, player_bit: int, win_length: int) -> bool:
+    def is_opponent_win(self, board_bit: int, player_bit: int, win_length: int) -> bool:
         opponent_bit = self.get_opponent_bit(board_bit, player_bit)
         return self.is_win(opponent_bit, win_length)
     
@@ -75,7 +75,7 @@ class BitBoardManager:
     
     def is_terminal(self, board_bit: int, player_bit: int, win_length: int) -> bool:
         return self.is_win(player_bit, win_length) \
-            or self.is_loss(board_bit, player_bit, win_length) \
+            or self.is_opponent_win(board_bit, player_bit, win_length) \
             or self.is_draw(board_bit, player_bit, win_length)
     
     def can_play(self, board_bit: int, position: tuple[int, int]) -> bool:

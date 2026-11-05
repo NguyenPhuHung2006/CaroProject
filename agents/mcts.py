@@ -100,7 +100,7 @@ class MCTSAgent:
             board_bit, player_bit = self.bitboard_manager.play_move(board_bit, player_bit, move, turn)
             if self.bitboard_manager.is_win(player_bit, win_length):
                 return "win" if is_created_by_agent else "loss"
-            if self.bitboard_manager.is_loss(board_bit, player_bit, win_length):
+            if self.bitboard_manager.is_opponent_win(board_bit, player_bit, win_length):
                 return "loss" if is_created_by_agent else "win"
             
             turn = not turn
@@ -116,10 +116,10 @@ class MCTSAgent:
     def simulate(self, node: MCTSNode, board_bit: int, player_bit: int, win_length: int, is_agent_turn: bool = True) -> str:
         node.n_visits += 1
         current_state = None
-        if self.bitboard_manager.is_win(player_bit, win_length):
+        is_agent_win = self.bitboard_manager.is_win(player_bit, win_length)
+        is_opponent_win = self.bitboard_manager.is_opponent_win(board_bit, player_bit, win_length)
+        if is_agent_win or is_opponent_win:
             current_state = "win"
-        if self.bitboard_manager.is_loss(board_bit, player_bit, win_length):
-            current_state = "loss"
         if self.bitboard_manager.is_draw(board_bit, player_bit, win_length):
             current_state = "draw"
         if current_state is None and node.n_visits == 1:

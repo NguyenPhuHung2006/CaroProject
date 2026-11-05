@@ -24,7 +24,7 @@ class MinimaxAgent:
     def evaluate(self, board_bit: int, player_bit: int, win_length: int) -> float:
         if self.bitboard_manager.is_win(player_bit, win_length):
             return self.WIN_SCORE
-        elif self.bitboard_manager.is_loss(board_bit, player_bit, win_length):
+        elif self.bitboard_manager.is_opponent_win(board_bit, player_bit, win_length):
             return -self.WIN_SCORE
         elif self.bitboard_manager.is_draw(board_bit, player_bit, win_length):
             return 0
