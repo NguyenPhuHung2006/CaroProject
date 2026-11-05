@@ -202,7 +202,7 @@ def register_agent(registry) -> None:
                     "NUM_SIMULATIONS",
                     "Number of simulations",
                     int,
-                    1000,
+                    10000,
                     1,
                     10_000_000,
                 ),
