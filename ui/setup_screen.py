@@ -30,6 +30,9 @@ class SetupScreen:
         }
         self.player_agent = {1: "user", 2: "user"}
         self.parameter_inputs: dict[int, dict[str, TextInput]] = {1: {}, 2: {}}
+        # Keep parameter values separate for each agent. Parameters such as
+        # WIN_SCORE have different meanings and defaults in different agents.
+        self.parameter_values: dict[int, dict[str, dict[str, str]]] = {1: {}, 2: {}}
         # Each player card has one scrollable content viewport. This allows the
         # agent selector, description, and any number of parameters to be browsed.
         self.player_scroll = {1: 0, 2: 0}
@@ -77,17 +80,25 @@ class SetupScreen:
     def simulation_visible(self) -> bool:
         return all(not self.registry.get(self.player_agent[player]).is_human for player in (1, 2))
 
+    def _save_parameter_inputs(self, player: int):
+        agent_key = self.player_agent[player]
+        self.parameter_values[player][agent_key] = {
+            name: field.value for name, field in self.parameter_inputs[player].items()
+        }
+
     def _rebuild_parameter_inputs(self, player: int):
-        spec = self.registry.get(self.player_agent[player])
-        previous = self.parameter_inputs.get(player, {})
+        agent_key = self.player_agent[player]
+        spec = self.registry.get(agent_key)
+        saved_values = self.parameter_values[player].get(agent_key, {})
         self.parameter_inputs[player] = {
-            parameter.name: TextInput(value=(previous[parameter.name].value
-                                             if parameter.name in previous
-                                             else str(parameter.default)))
+            parameter.name: TextInput(
+                value=saved_values.get(parameter.name, str(parameter.default))
+            )
             for parameter in spec.parameters
         }
 
     def _select_agent(self, player: int, key: str):
+        self._save_parameter_inputs(player)
         self.player_agent[player] = key
         self.player_scroll[player] = 0
         self._rebuild_parameter_inputs(player)

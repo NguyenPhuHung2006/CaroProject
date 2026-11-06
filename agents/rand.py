@@ -10,7 +10,7 @@ class RandomAgent:
         self.rng = random.Random(seed)
         self.bitboard_manager = None
         self.moves = []
-        self.stats = {"simulations": 0, "strategy": "random"}
+        self.stats = {"simulations": 0, "strategy": "Random"}
 
     def choose_move(
         self,

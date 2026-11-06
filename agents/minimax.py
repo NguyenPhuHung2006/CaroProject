@@ -20,7 +20,7 @@ class MinimaxAgent:
         self.WIN_SCORE = WIN_SCORE
         self.TIME_LIMIT = TIME_LIMIT
         self.bitboard_manager = None
-        self.stats = {"nodes_evaluated": 0, "cutoffs": 0, "strategy": "random placeholder"}
+        self.stats = {"nodes_evaluated": 0, "cutoffs": 0, "strategy": "Minimax"}
         
     def score_patterns(self, board_bit: int, player_bit: int, win_length: int):
         score = 0
@@ -144,7 +144,7 @@ def register_agent(registry) -> None:
                     "WIN_SCORE",
                     "Win score",
                     float,
-                    100000.0,
+                    1_000_000.0,
                     1
                 ),
                 ParameterSpec(

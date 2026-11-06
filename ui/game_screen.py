@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from concurrent.futures import Future, ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime
+import multiprocessing
 import time
 
 import pygame
@@ -11,6 +11,32 @@ from core.agent_registry import AgentRegistry
 from core.exporter import save_game, save_simulation
 from core.game_state import GameState
 from ui.widgets import Button, draw_panel, draw_text, relative_rect, ui_metrics
+
+
+def _agent_worker(connection, agent):
+    """Keep one agent alive in a killable process for the duration of a match."""
+    while True:
+        try:
+            request = connection.recv()
+        except (EOFError, OSError):
+            break
+
+        if request is None:
+            break
+
+        request_id, board, player, win_length = request
+        try:
+            result = GameScreen._decide_move(agent, board, player, win_length)
+            response = (request_id, True, result)
+        except BaseException as error:
+            response = (request_id, False, f"{type(error).__name__}: {error}")
+
+        try:
+            connection.send(response)
+        except (BrokenPipeError, EOFError, OSError):
+            break
+
+    connection.close()
 
 
 class GameScreen:
@@ -64,9 +90,12 @@ class GameScreen:
         self.move_warning: str | None = None
         self.move_warning_until = 0.0
         self.notice = ""
-        self.pending: Future | None = None
+        self.pending: int | None = None
         self.pending_player: int | None = None
-        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="caro-agent")
+        self.next_request_id = 0
+        self.agent_processes = {}
+        self.agent_connections = {}
+        self.process_context = multiprocessing.get_context()
         self._closed = False
 
         self.agent_specs = {
@@ -129,14 +158,38 @@ class GameScreen:
         self.details_modal_rect = relative_rect(self.surface, 0.17, 0.12, 0.66, 0.76)
 
     def _start_match(self):
+        self._stop_agent_workers()
         self.state = GameState(self.config["board_size"], self.config["win_length"])
-        self.agents = {
-            player: self.registry.create(
-                self.config["players"][player]["agent_key"],
-                self.config["players"][player]["parameters"],
-            )
-            for player in (1, 2)
-        }
+        try:
+            for player in (1, 2):
+                spec = self.agent_specs[player]
+                if spec.is_human:
+                    continue
+
+                agent = self.registry.create(
+                    self.config["players"][player]["agent_key"],
+                    self.config["players"][player]["parameters"],
+                )
+                parent_connection, child_connection = self.process_context.Pipe(duplex=True)
+                process = self.process_context.Process(
+                    target=_agent_worker,
+                    args=(child_connection, agent),
+                    name=f"caro-agent-player-{player}",
+                    daemon=True,
+                )
+                try:
+                    process.start()
+                except Exception:
+                    parent_connection.close()
+                    child_connection.close()
+                    raise
+                child_connection.close()
+                self.agent_connections[player] = parent_connection
+                self.agent_processes[player] = process
+        except BaseException:
+            self._stop_agent_workers()
+            raise
+
         self.agent_stats = {
             player: {
                 "turns": 0,
@@ -166,10 +219,37 @@ class GameScreen:
             return f"MATCH {self.match_number}/{self.num_games}  |  {spec.name}'s turn"
         return f"Player {player} ({spec.name}) to move"
 
+    def _stop_agent_workers(self):
+        """Terminate every search worker, including one stuck inside choose_move()."""
+        processes = list(self.agent_processes.values())
+        for process in processes:
+            if process.is_alive():
+                process.terminate()
+
+        # Terminate all workers before joining any of them, so two active agents
+        # do not make application shutdown wait sequentially for each process.
+        for process in processes:
+            process.join(timeout=0.25)
+        for process in processes:
+            if process.is_alive():
+                process.kill()
+                process.join(timeout=0.25)
+
+        for connection in self.agent_connections.values():
+            connection.close()
+        for process in processes:
+            if not process.is_alive():
+                process.close()
+
+        self.agent_processes.clear()
+        self.agent_connections.clear()
+        self.pending = None
+        self.pending_player = None
+
     def close(self):
         if not self._closed:
-            self.executor.shutdown(wait=False, cancel_futures=True)
             self._closed = True
+            self._stop_agent_workers()
 
     def handle_application_exit(self):
         """Called when the window is closed with the window-manager control."""
@@ -398,16 +478,32 @@ class GameScreen:
         if self.move_warning and time.monotonic() >= self.move_warning_until:
             self.move_warning = None
 
-        if self.pending is not None and self.pending.done():
-            future = self.pending
+        if self.pending is not None:
             player = self.pending_player
-            self.pending = None
-            self.pending_player = None
+            connection = self.agent_connections.get(player)
+            process = self.agent_processes.get(player)
             try:
-                row, col, elapsed, stats = future.result()
-                self._apply_move(row, col, player, elapsed, stats)
-            except Exception as error:
-                self.ai_error = f"Agent error: {type(error).__name__}: {error}"
+                if connection is not None and connection.poll():
+                    request_id, succeeded, payload = connection.recv()
+                    expected_request_id = self.pending
+                    self.pending = None
+                    self.pending_player = None
+                    if request_id == expected_request_id:
+                        if succeeded:
+                            row, col, elapsed, stats = payload
+                            self._apply_move(row, col, player, elapsed, stats)
+                        else:
+                            self.ai_error = f"Agent error: {payload}"
+                            self.status = "Agent failed — check the adapter code."
+                elif process is None or not process.is_alive():
+                    self.pending = None
+                    self.pending_player = None
+                    self.ai_error = "Agent process stopped before returning a move."
+                    self.status = "Agent failed — check the adapter code."
+            except (EOFError, OSError) as error:
+                self.pending = None
+                self.pending_player = None
+                self.ai_error = f"Agent process communication failed: {error}"
                 self.status = "Agent failed — check the adapter code."
 
         now = time.monotonic()
@@ -422,17 +518,26 @@ class GameScreen:
                 and self.pending is None and self.ai_error is None and now >= self.next_move_at):
             player = self.state.current_player
             if not self.agent_specs[player].is_human:
-                agent = self.agents[player]
-                if agent is None:
-                    self.ai_error = f"No agent instance is registered for Player {player}."
+                connection = self.agent_connections.get(player)
+                process = self.agent_processes.get(player)
+                if connection is None or process is None or not process.is_alive():
+                    self.ai_error = f"No active agent process is registered for Player {player}."
+                    self.status = "Agent failed — check the adapter code."
                 else:
                     board_copy = deepcopy(self.state.board)
+                    self.next_request_id += 1
                     self.pending_player = player
-                    self.pending = self.executor.submit(
-                        self._decide_move, agent, board_copy, player, self.state.win_length
-                    )
-                    self.status = f"Player {player} ({self.agent_specs[player].name}) is thinking..."
-                    if self.simulation:
+                    self.pending = self.next_request_id
+                    try:
+                        connection.send((self.pending, board_copy, player, self.state.win_length))
+                    except (BrokenPipeError, EOFError, OSError) as error:
+                        self.pending = None
+                        self.pending_player = None
+                        self.ai_error = f"Agent process error: {error}"
+                        self.status = "Agent failed — check the adapter code."
+                    else:
+                        self.status = f"Player {player} ({self.agent_specs[player].name}) is thinking..."
+                    if self.simulation and self.pending is not None:
                         self.status = f"MATCH {self.match_number}/{self.num_games}  |  {self.agent_specs[player].name} is thinking..."
 
         if self.state.is_over and not self.simulation:

@@ -77,7 +77,7 @@ class MCTSAgent:
         }
         self.bitboard_manager = None
         self.root = None
-        self.stats = {"simulations": 0, "strategy": "random placeholder"}
+        self.stats = {"simulations": 0, "strategy": "MCTS"}
         
     def roll_out(self, board_bit: int, player_bit: int, win_length: int, is_agent_turn: bool) -> str:
         is_created_by_agent = not is_agent_turn
