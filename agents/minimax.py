@@ -42,6 +42,7 @@ class MinimaxAgent:
         
     def minimax(self, board_bit: int, player_bit: int, win_length: int, depth: int, alpha: float, beta: float, 
                 maximizing: bool = True, is_agent_turn: bool = True) -> float:
+        self.stats["nodes_evaluated"] += 1
         node = self.bitboard_manager.get_element_from_table(board_bit, player_bit)
         if node is not None:
             if node.flag == "terminal":
@@ -51,6 +52,7 @@ class MinimaxAgent:
             elif node.flag == "lower_bound":
                 alpha = max(alpha, node.score)
             if alpha >= beta:
+                self.stats["cutoffs"] += 1
                 return node.score
             
         if depth == 0 or self.bitboard_manager.is_terminal(board_bit, player_bit, win_length):
@@ -88,6 +90,7 @@ class MinimaxAgent:
                 beta = min(beta, best_score)
             
             if alpha >= beta:
+                self.stats["cutoffs"] += 1
                 break
         
         flag = "lower_bound" if maximizing else "upper_bound"
@@ -101,18 +104,10 @@ class MinimaxAgent:
         board_bit, player_bit, board_mask = self.bitboard_manager.convert_bitboard(board, player)
         self.bitboard_manager.board_mask = board_mask
         
+        self.stats["nodes_evaluated"] = 0
+        self.stats["cutoffs"] = 0
+        
         self.minimax(board_bit, player_bit, win_length, self.MAX_DEPTH, -float("inf"), float("inf"))
-        mv = self.bitboard_manager.get_candidate_moves(board_bit)
-        l = []
-        for m in mv:
-            new_board_bit, new_player_bit = self.bitboard_manager.play_move(board_bit, player_bit, m)
-            child_node = self.bitboard_manager.get_element_from_table(new_board_bit, new_player_bit)
-            if child_node:
-                l.append((child_node.score, m))
-        l.sort()
-        for i in l:
-            print(i)
-        print("------")
         return self.bitboard_manager.get_element_from_table(board_bit, player_bit).best_move
 
     def get_stats(self) -> dict[str, object]:
@@ -141,7 +136,7 @@ def register_agent(registry) -> None:
                     "MAX_CANDIDATES",
                     "Max candidates",
                     int,
-                    10,
+                    50,
                     1,
                     500
                 ),

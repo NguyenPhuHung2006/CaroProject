@@ -61,7 +61,6 @@ class MCTSAgent:
                  WIN_SCORE: float, DRAW_SCORE: float, LOSS_SCORE) -> None:
         self.NUM_SIMULATIONS = NUM_SIMULATIONS
         self.C = C
-        self.MAX_DEPTH = MAX_DEPTH
         self.TIME_LIMIT = TIME_LIMIT
         self.WIN_SCORE = WIN_SCORE
         self.DRAW_SCORE = DRAW_SCORE
@@ -202,7 +201,7 @@ def register_agent(registry) -> None:
                     "NUM_SIMULATIONS",
                     "Number of simulations",
                     int,
-                    10000,
+                    3000,
                     1,
                     10_000_000,
                 ),
