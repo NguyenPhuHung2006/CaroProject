@@ -83,7 +83,7 @@ class BitBoardManager:
         mask_bit = self.get_mask_bit(r, c)
         return (board_bit & mask_bit) == 0
     
-    def get_candidate_moves(self, board_bit: int, radius: int = 1, shuffle: bool = False) -> list[tuple[int, int]]:
+    def get_candidate_moves(self, board_bit: int, radius: int = 1, max_candidates: int | None = None, shuffle: bool = False) -> list[tuple[int, int]]:
         if radius < 1:
             return []
 
@@ -112,5 +112,33 @@ class BitBoardManager:
 
         if shuffle:
             random.shuffle(moves)
+        if max_candidates:
+            moves = moves[:max_candidates]
         return moves
-    
+
+    def has_open(self, board_bit: int, player_bit: int, win_length: int, return_count: bool = False, require_one_blocked_end: bool = False):
+        dirs = (1, self.stride, self.stride + 1, self.stride - 1)
+        count = 0
+        for d in dirs:
+            consecutive_bit = player_bit
+            for _ in range(win_length - 2):
+                consecutive_bit &= consecutive_bit >> d
+            
+            while consecutive_bit:
+                bit = consecutive_bit & -consecutive_bit
+                consecutive_bit ^= bit
+                
+                left = bit >> d
+                right = bit << (d * (win_length - 1))
+                is_open = False
+                if not require_one_blocked_end:
+                    is_open = not (board_bit & left) and not (board_bit & right)
+                else:
+                    is_open = (not (board_bit & left)) ^ (not (board_bit & right))
+                    
+                if is_open:
+                    if not return_count:
+                        return True
+                    else:
+                        count += 1
+        return False if not return_count else count
