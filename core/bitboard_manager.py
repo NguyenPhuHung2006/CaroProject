@@ -1,13 +1,18 @@
 import random
 
-class BitBoardManager:    
+
+class BitBoardManager:
     def __init__(self, n_rows: int, n_cols: int) -> None:
         self.n_rows, self.n_cols = n_rows, n_cols
         self.stride = self.n_cols + 1
         self.board_mask = 0
         self.transposition_table = {}
-        
-    def convert_bitboard(self, board: list[list[int]], player: int) -> tuple[int, int, int]:
+
+    def convert_bitboard(
+        self,
+        board: list[list[int]],
+        player: int,
+    ) -> tuple[int, int, int]:
         board_bit, player_bit, board_mask = 0, 0, 0
         for r in range(self.n_rows):
             for c in range(self.n_cols):
@@ -18,38 +23,48 @@ class BitBoardManager:
                     board_bit |= mask_bit
                 if cell == player:
                     player_bit |= mask_bit
-        
+
         return board_bit, player_bit, board_mask
 
     def get_opponent_bit(self, board_bit: int, player_bit: int) -> int:
         return board_bit ^ player_bit
-    
-    def get_element_from_table(self, board_bit: int, player_bit: int) -> int | None:
+
+    def get_element_from_table(
+        self,
+        board_bit: int,
+        player_bit: int,
+    ) -> int | None:
         key = (board_bit, player_bit)
         return self.transposition_table.get(key)
-    
+
     def set_element_to_table(self, board_bit: int, player_bit: int, element) -> None:
         key = (board_bit, player_bit)
         self.transposition_table[key] = element
-        
+
     def get_mask_bit(self, r: int, c: int):
         mask_index = c + r * self.stride
         return 1 << mask_index
-    
-    def play_move(self, board_bit: int, player_bit: int, move: tuple[int, int], is_player: bool = True) -> tuple[int, int]:
+
+    def play_move(
+        self,
+        board_bit: int,
+        player_bit: int,
+        move: tuple[int, int],
+        is_player: bool = True,
+    ) -> tuple[int, int]:
         r, c = move
         if not (0 <= r < self.n_rows and 0 <= c < self.n_cols):
             raise ValueError(f"Invalid position ({r+1}, {c+1})")
-        
+
         mask_bit = self.get_mask_bit(r, c)
         if board_bit & mask_bit:
             raise ValueError(f"Cell ({r+1}, {c+1}) is already occupied")
-        
+
         board_bit |= mask_bit
         if is_player:
             player_bit |= mask_bit
         return board_bit, player_bit
-    
+
     def is_win(self, player_bit: int, win_length: int) -> bool:
         dirs = (1, self.stride, self.stride + 1, self.stride - 1)
         for d in dirs:
@@ -62,28 +77,55 @@ class BitBoardManager:
                 return True
 
         return False
-    
-    def is_opponent_win(self, board_bit: int, player_bit: int, win_length: int) -> bool:
+
+    def is_opponent_win(
+        self,
+        board_bit: int,
+        player_bit: int,
+        win_length: int,
+    ) -> bool:
         opponent_bit = self.get_opponent_bit(board_bit, player_bit)
         return self.is_win(opponent_bit, win_length)
-    
-    def is_draw(self, board_bit: int, player_bit: int, win_length: int) -> bool:
+
+    def is_draw(
+        self,
+        board_bit: int,
+        player_bit: int,
+        win_length: int,
+    ) -> bool:
         opponent_bit = self.get_opponent_bit(board_bit, player_bit)
         occupied_bit = player_bit | opponent_bit
         is_full = occupied_bit.bit_count() == self.n_rows * self.n_cols
-        return is_full and (not self.is_win(player_bit, win_length)) and (not self.is_win(opponent_bit, win_length))
-    
-    def is_terminal(self, board_bit: int, player_bit: int, win_length: int) -> bool:
-        return self.is_win(player_bit, win_length) \
-            or self.is_opponent_win(board_bit, player_bit, win_length) \
+        return (
+            is_full
+            and (not self.is_win(player_bit, win_length))
+            and (not self.is_win(opponent_bit, win_length))
+        )
+
+    def is_terminal(
+        self,
+        board_bit: int,
+        player_bit: int,
+        win_length: int,
+    ) -> bool:
+        return (
+            self.is_win(player_bit, win_length)
+            or self.is_opponent_win(board_bit, player_bit, win_length)
             or self.is_draw(board_bit, player_bit, win_length)
-    
+        )
+
     def can_play(self, board_bit: int, position: tuple[int, int]) -> bool:
         r, c = position
         mask_bit = self.get_mask_bit(r, c)
         return (board_bit & mask_bit) == 0
-    
-    def get_candidate_moves(self, board_bit: int, radius: int = 1, max_candidates: int | None = None, shuffle: bool = False) -> list[tuple[int, int]]:
+
+    def get_candidate_moves(
+        self,
+        board_bit: int,
+        radius: int = 1,
+        max_candidates: int | None = None,
+        shuffle: bool = False,
+    ) -> list[tuple[int, int]]:
         if radius < 1:
             return []
 
@@ -116,18 +158,25 @@ class BitBoardManager:
             moves = moves[:max_candidates]
         return moves
 
-    def has_open(self, board_bit: int, player_bit: int, win_length: int, return_count: bool = False, require_one_blocked_end: bool = False):
+    def has_open(
+        self,
+        board_bit: int,
+        player_bit: int,
+        win_length: int,
+        return_count: bool = False,
+        require_one_blocked_end: bool = False,
+    ):
         dirs = (1, self.stride, self.stride + 1, self.stride - 1)
         count = 0
         for d in dirs:
             consecutive_bit = player_bit
             for _ in range(win_length - 2):
                 consecutive_bit &= consecutive_bit >> d
-            
+
             while consecutive_bit:
                 bit = consecutive_bit & -consecutive_bit
                 consecutive_bit ^= bit
-                
+
                 left = bit >> d
                 right = bit << (d * (win_length - 1))
                 is_open = False
@@ -135,7 +184,7 @@ class BitBoardManager:
                     is_open = not (board_bit & left) and not (board_bit & right)
                 else:
                     is_open = (not (board_bit & left)) ^ (not (board_bit & right))
-                    
+
                 if is_open:
                     if not return_count:
                         return True

@@ -6,19 +6,22 @@ from core.agent_registry import AgentSpec, ParameterSpec
 from core.bitboard_manager import BitBoardManager
 import math
 
+
 class MCTSNode:
     def __init__(self, untried_moves: list[tuple[int, int]]):
         self.n_visits = 0
         self.n_wins = 0
         self.candidates = []
         self.untried_moves = untried_moves
-        
+
     def compute_uct(self, C: float, n_prev_visits: int):
         exploitation = self.n_wins / self.n_visits
-        exploration = C * math.sqrt(math.log(n_prev_visits) / self.n_visits)
-        
+        exploration = C * math.sqrt(
+            math.log(n_prev_visits) / self.n_visits
+        )
+
         return exploitation + exploration
-        
+
     def get_max_uct(self, C: float, eps=1e-5):
         node = None
         best_move = None
@@ -36,9 +39,9 @@ class MCTSNode:
                 if random.randrange(count) == 0:
                     node = child_node
                     best_move = move
-        
+
         return node, best_move
-    
+
     def get_max_visit(self):
         best_move = None
         max_visit = -float("inf")
@@ -53,12 +56,21 @@ class MCTSNode:
                 if random.randrange(count) == 0:
                     best_move = move
                     max_visit = child_node.n_visits
-                    
+
         return best_move
 
+
 class MCTSAgent:
-    def __init__(self, NUM_SIMULATIONS: int, C: float, MAX_DEPTH: int, TIME_LIMIT: float, 
-                 WIN_SCORE: float, DRAW_SCORE: float, LOSS_SCORE) -> None:
+    def __init__(
+        self,
+        NUM_SIMULATIONS: int,
+        C: float,
+        MAX_DEPTH: int,
+        TIME_LIMIT: float,
+        WIN_SCORE: float,
+        DRAW_SCORE: float,
+        LOSS_SCORE,
+    ) -> None:
         self.NUM_SIMULATIONS = NUM_SIMULATIONS
         self.C = C
         self.TIME_LIMIT = TIME_LIMIT
@@ -68,24 +80,34 @@ class MCTSAgent:
         self.REWARD_MAP = {
             "win": WIN_SCORE,
             "loss": LOSS_SCORE,
-            "draw": DRAW_SCORE
+            "draw": DRAW_SCORE,
         }
         self.REVERT_MAP = {
             "win": "loss",
             "loss": "win",
-            "draw": "draw"
+            "draw": "draw",
         }
         self.bitboard_manager = None
         self.root = None
         self.stats = {"simulations": 0, "strategy": "MCTS"}
-        
-    def roll_out(self, board_bit: int, player_bit: int, win_length: int, is_agent_turn: bool) -> str:
+
+    def roll_out(
+        self,
+        board_bit: int,
+        player_bit: int,
+        win_length: int,
+        is_agent_turn: bool,
+    ) -> str:
         is_created_by_agent = not is_agent_turn
         turn = is_agent_turn
         moves = self.bitboard_manager.get_candidate_moves(board_bit)
-        
-        while moves and not self.bitboard_manager.is_draw(board_bit, player_bit, win_length):
-            
+
+        while moves and not self.bitboard_manager.is_draw(
+            board_bit,
+            player_bit,
+            win_length,
+        ):
+
             # choose random position
             move = None
             while True:
@@ -95,82 +117,143 @@ class MCTSAgent:
                     break
                 moves[random_index], moves[-1] = moves[-1], moves[random_index]
                 moves.pop()
-                
-            board_bit, player_bit = self.bitboard_manager.play_move(board_bit, player_bit, move, turn)
+
+            board_bit, player_bit = self.bitboard_manager.play_move(
+                board_bit,
+                player_bit,
+                move,
+                turn,
+            )
             if self.bitboard_manager.is_win(player_bit, win_length):
                 return "win" if is_created_by_agent else "loss"
-            if self.bitboard_manager.is_opponent_win(board_bit, player_bit, win_length):
+            if self.bitboard_manager.is_opponent_win(
+                board_bit,
+                player_bit,
+                win_length,
+            ):
                 return "loss" if is_created_by_agent else "win"
-            
+
             turn = not turn
             moves[random_index], moves[-1] = moves[-1], moves[random_index]
             moves.pop()
             r, c = move
             mask_bit = self.bitboard_manager.get_mask_bit(r, c)
             next_moves = self.bitboard_manager.get_candidate_moves(mask_bit)
-            moves.extend(next_moves)            
-            
+            moves.extend(next_moves)
+
         return "draw"
-        
-    def simulate(self, node: MCTSNode, board_bit: int, player_bit: int, win_length: int, is_agent_turn: bool = True) -> str:
+
+    def simulate(
+        self,
+        node: MCTSNode,
+        board_bit: int,
+        player_bit: int,
+        win_length: int,
+        is_agent_turn: bool = True,
+    ) -> str:
         node.n_visits += 1
         current_state = None
         is_agent_win = self.bitboard_manager.is_win(player_bit, win_length)
-        is_opponent_win = self.bitboard_manager.is_opponent_win(board_bit, player_bit, win_length)
+        is_opponent_win = self.bitboard_manager.is_opponent_win(
+            board_bit,
+            player_bit,
+            win_length,
+        )
         if is_agent_win or is_opponent_win:
             current_state = "win"
         if self.bitboard_manager.is_draw(board_bit, player_bit, win_length):
             current_state = "draw"
         if current_state is None and node.n_visits == 1:
-            current_state = self.roll_out(board_bit, player_bit, win_length, is_agent_turn)
-        
+            current_state = self.roll_out(
+                board_bit,
+                player_bit,
+                win_length,
+                is_agent_turn,
+            )
+
         if current_state:
             node.n_wins += self.REWARD_MAP[current_state]
             return self.REVERT_MAP[current_state]
-        
+
         next_move = None
         child_node = None
         if node.untried_moves:
             random_index = random.randrange(len(node.untried_moves))
             next_move = node.untried_moves[random_index]
-            node.untried_moves[random_index], node.untried_moves[-1] = node.untried_moves[-1], node.untried_moves[random_index]
+            node.untried_moves[random_index], node.untried_moves[-1] = (
+                node.untried_moves[-1],
+                node.untried_moves[random_index],
+            )
             node.untried_moves.pop()
         else:
             child_node, next_move = node.get_max_uct(self.C)
-            
-        next_board_bit, next_player_bit = self.bitboard_manager.play_move(board_bit, player_bit, next_move, is_agent_turn)
+
+        next_board_bit, next_player_bit = self.bitboard_manager.play_move(
+            board_bit,
+            player_bit,
+            next_move,
+            is_agent_turn,
+        )
         if child_node is None:
-            child_node = self.bitboard_manager.get_element_from_table(next_board_bit, next_player_bit)
+            child_node = self.bitboard_manager.get_element_from_table(
+                next_board_bit,
+                next_player_bit,
+            )
             if child_node is None:
-                candidate_moves = self.bitboard_manager.get_candidate_moves(next_board_bit)
+                candidate_moves = self.bitboard_manager.get_candidate_moves(
+                    next_board_bit
+                )
                 child_node = MCTSNode(candidate_moves)
-                self.bitboard_manager.set_element_to_table(next_board_bit, next_player_bit, child_node)
+                self.bitboard_manager.set_element_to_table(
+                    next_board_bit,
+                    next_player_bit,
+                    child_node,
+                )
             node.candidates.append((next_move, child_node))
-        
-        state = self.simulate(child_node, next_board_bit, next_player_bit, win_length, not is_agent_turn)
+
+        state = self.simulate(
+            child_node,
+            next_board_bit,
+            next_player_bit,
+            win_length,
+            not is_agent_turn,
+        )
         node.n_wins += self.REWARD_MAP[state]
         return self.REVERT_MAP[state]
 
-
-    def choose_move(self, board: list[list[int]], player: int, win_length: int) -> tuple[int, int]:
+    def choose_move(
+        self,
+        board: list[list[int]],
+        player: int,
+        win_length: int,
+    ) -> tuple[int, int]:
         board_bit, player_bit = 0, 0
         if self.bitboard_manager is None or self.root is None:
             self.bitboard_manager = BitBoardManager(len(board), len(board[0]))
-            board_bit, player_bit, board_mask = self.bitboard_manager.convert_bitboard(board, player)
+            board_bit, player_bit, board_mask = self.bitboard_manager.convert_bitboard(
+                board,
+                player,
+            )
             self.bitboard_manager.board_mask = board_mask
             candidate_moves = self.bitboard_manager.get_candidate_moves(board_bit)
             self.root = MCTSNode(candidate_moves)
             self.root.n_visits = 1
         else:
-            board_bit, player_bit, _ = self.bitboard_manager.convert_bitboard(board, player)
-            opponent_node = self.bitboard_manager.get_element_from_table(board_bit, player_bit)
+            board_bit, player_bit, _ = self.bitboard_manager.convert_bitboard(
+                board,
+                player,
+            )
+            opponent_node = self.bitboard_manager.get_element_from_table(
+                board_bit,
+                player_bit,
+            )
             if opponent_node:
                 self.root = opponent_node
             else:
                 candidate_moves = self.bitboard_manager.get_candidate_moves(board_bit)
                 self.root = MCTSNode(candidate_moves)
                 self.root.n_visits = 1
-                        
+
         start_time = time.perf_counter()
         simulations = 0
         while (
@@ -179,10 +262,10 @@ class MCTSAgent:
         ):
             self.simulate(self.root, board_bit, player_bit, win_length)
             simulations += 1
-            
+
         best_move = self.root.get_max_visit()
         return best_move
-            
+
     def get_stats(self) -> dict[str, object]:
         return dict(self.stats)
 
@@ -210,7 +293,7 @@ def register_agent(registry) -> None:
                     "Exploration constant (C)",
                     float,
                     1.414,
-                    0
+                    0,
                 ),
                 ParameterSpec(
                     "MAX_DEPTH",
@@ -218,7 +301,7 @@ def register_agent(registry) -> None:
                     int,
                     20,
                     1,
-                    500
+                    500,
                 ),
                 ParameterSpec(
                     "TIME_LIMIT",
@@ -226,7 +309,7 @@ def register_agent(registry) -> None:
                     float,
                     5.0,
                     0.01,
-                    3600
+                    3600,
                 ),
                 ParameterSpec(
                     "WIN_SCORE",
@@ -234,7 +317,7 @@ def register_agent(registry) -> None:
                     float,
                     1,
                     0,
-                    1
+                    1,
                 ),
                 ParameterSpec(
                     "DRAW_SCORE",
@@ -242,7 +325,7 @@ def register_agent(registry) -> None:
                     float,
                     0.5,
                     0,
-                    1
+                    1,
                 ),
                 ParameterSpec(
                     "LOSS_SCORE",
@@ -250,7 +333,7 @@ def register_agent(registry) -> None:
                     float,
                     0,
                     0,
-                    1
+                    1,
                 ),
             ],
             statistics=["time_decide", "simulations"],
