@@ -60,7 +60,7 @@ class MCTSNode:
         return best_move
 
 
-class MCTSAgent:
+class MCTSRandomAgent:
     def __init__(
         self,
         NUM_SIMULATIONS: int,
@@ -272,11 +272,11 @@ class MCTSAgent:
 def register_agent(registry) -> None:
     registry.register(
         AgentSpec(
-            key="mcts",
-            name="MCTS",
-            factory=MCTSAgent,
+            key="mcts_random",
+            name="MCTS (Random)",
+            factory=MCTSRandomAgent,
             description=(
-                "Uses MCTS with UCT to select promising moves through simulations"
+                "Uses MCTS with UCT to select promising moves through simulations, rollout is random"
             ),
             parameters=[
                 ParameterSpec(
