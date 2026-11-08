@@ -162,28 +162,31 @@ class BitBoardManager:
         self,
         board_bit: int,
         player_bit: int,
-        win_length: int,
+        length: int,
         return_count: bool = False,
         require_one_blocked_end: bool = False,
     ):
         dirs = (1, self.stride, self.stride + 1, self.stride - 1)
         count = 0
+        empty_bit = self.board_mask & ~board_bit
         for d in dirs:
             consecutive_bit = player_bit
-            for _ in range(win_length - 2):
+            for _ in range(length - 1):
                 consecutive_bit &= consecutive_bit >> d
 
             while consecutive_bit:
                 bit = consecutive_bit & -consecutive_bit
                 consecutive_bit ^= bit
 
-                left = bit >> d
-                right = bit << (d * (win_length - 1))
+                left_bit = bit >> d
+                right_bit = bit << (d * length)
+                is_left_open = bool(left_bit & empty_bit)
+                is_right_open = bool(right_bit & empty_bit)
                 is_open = False
-                if not require_one_blocked_end:
-                    is_open = not (board_bit & left) and not (board_bit & right)
+                if require_one_blocked_end:
+                    is_open = is_left_open ^ is_right_open
                 else:
-                    is_open = (not (board_bit & left)) ^ (not (board_bit & right))
+                    is_open = is_left_open & is_right_open
 
                 if is_open:
                     if not return_count:
