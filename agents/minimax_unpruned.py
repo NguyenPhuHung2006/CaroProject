@@ -211,7 +211,7 @@ def register_agent(registry) -> None:
             name="Minimax (Unpruned)",
             factory=MinimaxUnprunedAgent,
             description=(
-                "Uses Minimax with alpha-beta pruning to find the best move."
+                "Uses Minimax with no alpha beta pruning."
             ),
             parameters=[
                 ParameterSpec(
