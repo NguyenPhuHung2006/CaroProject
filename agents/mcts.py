@@ -10,12 +10,12 @@ import math
 class MCTSNode:
     def __init__(self, untried_moves: list[tuple[int, int]]):
         self.n_visits = 0
-        self.n_wins = 0
+        self.total_reward = 0
         self.candidates = []
         self.untried_moves = untried_moves
 
     def compute_uct(self, C: float, n_prev_visits: int):
-        exploitation = self.n_wins / self.n_visits
+        exploitation = self.total_reward / self.n_visits
         exploration = C * math.sqrt(
             math.log(n_prev_visits) / self.n_visits
         )
@@ -171,7 +171,7 @@ class MCTSAgent:
             )
 
         if current_state:
-            node.n_wins += self.REWARD_MAP[current_state]
+            node.total_reward += self.REWARD_MAP[current_state]
             return self.REVERT_MAP[current_state]
 
         next_move = None
@@ -217,7 +217,7 @@ class MCTSAgent:
             win_length,
             not is_agent_turn,
         )
-        node.n_wins += self.REWARD_MAP[state]
+        node.total_reward += self.REWARD_MAP[state]
         return self.REVERT_MAP[state]
 
     def choose_move(
