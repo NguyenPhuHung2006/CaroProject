@@ -65,7 +65,6 @@ class MCTSAgent:
         self,
         NUM_SIMULATIONS: int,
         C: float,
-        MAX_DEPTH: int,
         TIME_LIMIT: float,
         WIN_SCORE: float,
         DRAW_SCORE: float,
@@ -294,14 +293,6 @@ def register_agent(registry) -> None:
                     float,
                     1.414,
                     0,
-                ),
-                ParameterSpec(
-                    "MAX_DEPTH",
-                    "Max depth",
-                    int,
-                    20,
-                    1,
-                    500,
                 ),
                 ParameterSpec(
                     "TIME_LIMIT",
