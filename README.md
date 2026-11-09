@@ -53,7 +53,7 @@ separate from the agents' search logic.
   move history, per-move decision time, and agent statistics. The separate
   winning-position sequence is not printed because the right-hand board view
   shows those pieces directly.
-- Agent details overlay, recent moves, restart, exit and save controls.
+- Agent details overlay, restart, exit and save controls.
 
 ## Run
 

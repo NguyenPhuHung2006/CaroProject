@@ -344,7 +344,7 @@ class GameScreen:
             "players": players,
             # Don't retain per-move details in completed simulation records if
             # the user disabled detailed logging. GameState still keeps its
-            # live history for gameplay and the on-screen recent-move panel.
+            # live history for gameplay and highlighting the latest move.
             "history": deepcopy(self.state.history) if self.store_detailed_log else [],
             "move_count": len(self.state.history),
             "board": deepcopy(self.state.board),
@@ -731,7 +731,10 @@ class GameScreen:
             pygame.draw.line(self.surface, p["grid"], (left, pos_y),
                              (right, pos_y), line_width)
 
-        # Player 1 uses X (blue); Player 2 uses O (red).
+        # Keep every piece fully opaque and darken only the latest move.
+        # GameState.history is updated for both human and bot moves.
+        piece_layer = pygame.Surface(board_rect.size, pygame.SRCALPHA)
+        last_move = self.state.history[-1] if self.state.history else None
         piece_radius = max(2, round(cell_size * 0.27))
         piece_width = max(2, round(cell_size * 0.075))
         for row in range(board_size):
@@ -740,28 +743,38 @@ class GameScreen:
                 if value == 0:
                     continue
 
-                center_x = round(left + (col + 0.5) * cell_size)
-                center_y = round(top + (row + 0.5) * cell_size)
+                center_x = round(left - board_rect.x + (col + 0.5) * cell_size)
+                center_y = round(top - board_rect.y + (row + 0.5) * cell_size)
                 color = p["p1"] if value == 1 else p["p2"]
+                is_last_move = (
+                    last_move is not None
+                    and last_move["row"] == row
+                    and last_move["col"] == col
+                )
+                if is_last_move:
+                    color = tuple(round(channel * 0.65) for channel in color)
+                piece_color = (*color, 255)
 
                 if value == 1:
                     pygame.draw.line(
-                        self.surface, color,
+                        piece_layer, piece_color,
                         (center_x - piece_radius, center_y - piece_radius),
                         (center_x + piece_radius, center_y + piece_radius),
                         piece_width,
                     )
                     pygame.draw.line(
-                        self.surface, color,
+                        piece_layer, piece_color,
                         (center_x - piece_radius, center_y + piece_radius),
                         (center_x + piece_radius, center_y - piece_radius),
                         piece_width,
                     )
                 else:
                     pygame.draw.circle(
-                        self.surface, color, (center_x, center_y),
+                        piece_layer, piece_color, (center_x, center_y),
                         piece_radius, piece_width,
                     )
+
+        self.surface.blit(piece_layer, board_rect.topleft)
 
         # Highlight the complete winning run after drawing all pieces, so the
         # line is visibly on top of the winning X/O sequence.
@@ -835,21 +848,6 @@ class GameScreen:
                     max_width=round(panel.width * 0.82),
                 )
 
-        recent_y = panel.y + round(panel.height * (0.825 if self.simulation else 0.79))
-        draw_text(self.surface, self.fonts, "RECENT MOVES",
-                  (panel.x + panel.width * 0.045, recent_y),
-                  m["small"], p["accent"], True)
-        recent = self.state.history[-3:]
-        if not recent:
-            draw_text(self.surface, self.fonts, "No moves yet.",
-                      (panel.x + panel.width * 0.045, recent_y + round(panel.height * 0.055)),
-                      m["tiny"], p["muted"])
-        for index, move in enumerate(recent):
-            line = f"P{move['player']}: ({move['row'] + 1}, {move['col'] + 1})"
-            draw_text(self.surface, self.fonts, line,
-                      (panel.x + panel.width * 0.045,
-                       recent_y + round(panel.height * (0.055 + index * 0.035))),
-                      m["tiny"], p["text"])
 
     def _draw_score_summary(self, x, y, max_width):
         p = self.palette
