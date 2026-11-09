@@ -1,5 +1,6 @@
 from random import choice
 import random
+from math import log1p
 
 from core.agent_registry import AgentSpec, ParameterSpec
 from core.bitboard_manager import BitBoardManager
@@ -37,26 +38,42 @@ class MinimaxAgent:
             "cutoffs": 0,
             "strategy": "Minimax",
         }
+        
+    def clip(
+        self,
+        score: float,
+        max_score: float
+    ) -> float:
+        if max_score <= 0:
+            raise ValueError(f"max score has to be larger than 0, but got {max_score}")
+        return max(-max_score, min(max_score, score))
 
-    def score_patterns(self, board_bit: int, player_bit: int, win_length: int):
+    def score_patterns(
+        self, 
+        board_bit: int, 
+        player_bit: int, 
+        win_length: int
+    ) -> float:
         score = 0
-        for length in range(win_length - 1, 1, -1):
-            count_open = self.bitboard_manager.has_open(
+        for length in range(2, win_length):
+            count_open, _ = self.bitboard_manager.get_extendable_info(
                 board_bit,
                 player_bit,
                 length,
-                return_count=True,
             )
-            count_one_block = self.bitboard_manager.has_open(
+            count_one_block, _ = self.bitboard_manager.get_extendable_info(
                 board_bit,
                 player_bit,
                 length,
-                return_count=True,
                 require_one_blocked_end=True,
             )
-            w_open = self.WIN_SCORE // (10 ** (win_length - length))
-            w_one_block = self.WIN_SCORE // (10 ** (win_length - length + 1))
-            score += w_open * count_open + w_one_block * count_one_block
+            
+            w_open = 10**length
+            w_one_block = w_open // 10
+            score += (
+                w_open * log1p(count_open)
+                + w_one_block * log1p(count_one_block)
+            )
         return score
 
     def evaluate(
@@ -64,28 +81,42 @@ class MinimaxAgent:
         board_bit: int,
         player_bit: int,
         win_length: int,
+        depth: int | None = None
     ) -> float:
+        
         opponent_bit = self.bitboard_manager.get_opponent_bit(
             board_bit,
             player_bit,
         )
+        
+        max_score = self.WIN_SCORE - (0 if depth is None else depth)
+        
         if self.bitboard_manager.is_win(player_bit, win_length):
-            return self.WIN_SCORE
+            return max_score
         if self.bitboard_manager.is_win(opponent_bit, win_length):
-            return -self.WIN_SCORE
-        return (
-            self.score_patterns(board_bit, player_bit, win_length)
-            - self.score_patterns(board_bit, opponent_bit, win_length)
+            return -max_score
+        
+        player_score = self.score_patterns(
+            board_bit, 
+            player_bit, 
+            win_length
         )
+        opponent_score = self.score_patterns(
+            board_bit, 
+            opponent_bit, 
+            win_length
+        )
+        score = player_score - opponent_score
+        return self.clip(score, max_score)
 
     def minimax(
         self,
         board_bit: int,
         player_bit: int,
         win_length: int,
-        depth: int,
-        alpha: float,
-        beta: float,
+        depth: int = 0,
+        alpha: float = -float("inf"),
+        beta: float = float("inf"),
         maximizing: bool = True,
         is_agent_turn: bool = True,
     ) -> float:
@@ -105,13 +136,18 @@ class MinimaxAgent:
                 self.stats["cutoffs"] += 1
                 return node.score
 
-        if depth == 0 or self.bitboard_manager.is_terminal(
+        if depth >= self.MAX_DEPTH or self.bitboard_manager.is_terminal(
             board_bit,
             player_bit,
             win_length,
         ):
             flag = "terminal"
-            score = self.evaluate(board_bit, player_bit, win_length)
+            score = self.evaluate(
+                board_bit, 
+                player_bit, 
+                win_length,
+                depth,
+            )
             node = MinimaxNode(score, flag)
             self.bitboard_manager.set_element_to_table(
                 board_bit,
@@ -147,7 +183,7 @@ class MinimaxAgent:
                 new_board_bit,
                 new_player_bit,
                 win_length,
-                depth - 1,
+                depth + 1,
                 alpha,
                 beta,
                 not maximizing,
@@ -199,9 +235,6 @@ class MinimaxAgent:
             board_bit,
             player_bit,
             win_length,
-            self.MAX_DEPTH,
-            -float("inf"),
-            float("inf"),
         )
         return self.bitboard_manager.get_element_from_table(
             board_bit,

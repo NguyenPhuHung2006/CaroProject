@@ -89,6 +89,25 @@ class MCTSRandomAgent:
         self.bitboard_manager = None
         self.root = None
         self.stats = {"simulations": 0, "strategy": "MCTS"}
+        
+    def select_rollout_move(
+        self,
+        board_bit: int,
+        player_bit: int,
+        win_length: int,
+        candidate_moves: list[tuple[int, int]]
+    ) -> tuple[int, int] | None:
+        
+        while candidate_moves:
+            random_index = random.randrange(len(candidate_moves))
+            move = candidate_moves[random_index]
+            candidate_moves[random_index], candidate_moves[-1] = (
+                candidate_moves[-1], candidate_moves[random_index]
+            )
+            candidate_moves.pop()
+            if self.bitboard_manager.can_play(board_bit, move):
+                return move
+        return None
 
     def roll_out(
         self,
@@ -99,46 +118,56 @@ class MCTSRandomAgent:
     ) -> str:
         is_created_by_agent = not is_agent_turn
         turn = is_agent_turn
-        moves = self.bitboard_manager.get_candidate_moves(board_bit)
+        candidate_moves = self.bitboard_manager.get_candidate_moves(board_bit)
 
-        while moves and not self.bitboard_manager.is_draw(
+        while candidate_moves and not self.bitboard_manager.is_draw(
             board_bit,
             player_bit,
             win_length,
         ):
-
-            # choose random position
             move = None
-            while True:
-                random_index = random.randrange(len(moves))
-                move = moves[random_index]
-                if self.bitboard_manager.can_play(board_bit, move):
-                    break
-                moves[random_index], moves[-1] = moves[-1], moves[random_index]
-                moves.pop()
+            if turn == is_agent_turn:
+                move = self.select_rollout_move(
+                    board_bit,
+                    player_bit,
+                    win_length,
+                    candidate_moves
+                )
+            else:
+                opponent_bit = self.bitboard_manager.get_opponent_bit(
+                    board_bit,
+                    player_bit
+                )
+                move = self.select_rollout_move(
+                    board_bit,
+                    opponent_bit,
+                    win_length,
+                    candidate_moves
+                )
 
             board_bit, player_bit = self.bitboard_manager.play_move(
                 board_bit,
                 player_bit,
                 move,
-                turn,
+                turn
             )
-            if self.bitboard_manager.is_win(player_bit, win_length):
+            if self.bitboard_manager.is_win(
+                player_bit, 
+                win_length
+            ):
                 return "win" if is_created_by_agent else "loss"
             if self.bitboard_manager.is_opponent_win(
                 board_bit,
                 player_bit,
-                win_length,
+                win_length
             ):
                 return "loss" if is_created_by_agent else "win"
 
             turn = not turn
-            moves[random_index], moves[-1] = moves[-1], moves[random_index]
-            moves.pop()
             r, c = move
             mask_bit = self.bitboard_manager.get_mask_bit(r, c)
             next_moves = self.bitboard_manager.get_candidate_moves(mask_bit)
-            moves.extend(next_moves)
+            candidate_moves.extend(next_moves)    
 
         return "draw"
 

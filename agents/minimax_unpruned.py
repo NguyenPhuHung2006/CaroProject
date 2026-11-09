@@ -40,13 +40,13 @@ class MinimaxUnprunedAgent:
     def score_patterns(self, board_bit: int, player_bit: int, win_length: int):
         score = 0
         for length in range(win_length - 1, 1, -1):
-            count_open = self.bitboard_manager.has_open(
+            count_open = self.bitboard_manager.get_extendable_info(
                 board_bit,
                 player_bit,
                 length,
                 return_count=True,
             )
-            count_one_block = self.bitboard_manager.has_open(
+            count_one_block = self.bitboard_manager.get_extendable_info(
                 board_bit,
                 player_bit,
                 length,

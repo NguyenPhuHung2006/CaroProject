@@ -158,19 +158,22 @@ class BitBoardManager:
             moves = moves[:max_candidates]
         return moves
 
-    def has_open(
+    def get_extendable_info(
         self,
         board_bit: int,
         player_bit: int,
         length: int,
-        return_count: bool = False,
         require_one_blocked_end: bool = False,
-    ):
+    ) -> tuple[int, list[tuple[int, int]]]:
         dirs = (1, self.stride, self.stride + 1, self.stride - 1)
+
         count = 0
+        moves_bit = 0
         empty_bit = self.board_mask & ~board_bit
+
         for d in dirs:
             consecutive_bit = player_bit
+            
             for _ in range(length - 1):
                 consecutive_bit &= consecutive_bit >> d
 
@@ -178,21 +181,34 @@ class BitBoardManager:
                 bit = consecutive_bit & -consecutive_bit
                 consecutive_bit ^= bit
 
-                left_bit = bit >> d
-                right_bit = bit << (d * length)
+                left_bit = (bit >> d)
+                right_bit = (bit << (d * length))
+
                 if left_bit & player_bit or right_bit & player_bit:
                     continue
-                is_left_open = bool(left_bit & empty_bit)
-                is_right_open = bool(right_bit & empty_bit)
-                is_open = False
-                if require_one_blocked_end:
-                    is_open = is_left_open ^ is_right_open
-                else:
-                    is_open = is_left_open & is_right_open
+                
+                left_open_bit = left_bit & empty_bit
+                right_open_bit = right_bit & empty_bit
 
-                if is_open:
-                    if not return_count:
-                        return True
-                    else:
-                        count += 1
-        return False if not return_count else count
+                is_left_open = bool(left_open_bit)
+                is_right_open = bool(right_open_bit)
+
+                if require_one_blocked_end:
+                    if is_left_open == is_right_open:
+                        continue
+                else:
+                    if not (is_left_open and is_right_open):
+                        continue
+
+                count += 1
+                moves_bit |= left_open_bit | right_open_bit
+        
+        moves = []
+        while moves_bit:
+            bit = moves_bit & -moves_bit
+            moves_bit ^= bit
+
+            pos = bit.bit_length() - 1
+            moves.append(divmod(pos, self.stride))
+
+        return count, list(moves)
