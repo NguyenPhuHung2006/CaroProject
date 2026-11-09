@@ -180,6 +180,8 @@ class BitBoardManager:
 
                 left_bit = bit >> d
                 right_bit = bit << (d * length)
+                if left_bit & player_bit or right_bit & player_bit:
+                    continue
                 is_left_open = bool(left_bit & empty_bit)
                 is_right_open = bool(right_bit & empty_bit)
                 is_open = False
