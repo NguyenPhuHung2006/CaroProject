@@ -91,29 +91,13 @@ class MCTSHeuristicAgent:
         self.root = None
         self.stats = {"simulations": 0, "strategy": "MCTS"}
         
-    def get_random_move_from_bits(
-        self,
-        moves_bit: int,
-    ) -> tuple[int, int]:
-
-        index = random.randrange(moves_bit.bit_count())
-
-        while index > 0:
-            moves_bit &= moves_bit - 1
-            index -= 1
-
-        bit = moves_bit & -moves_bit
-        pos = bit.bit_length() - 1
-
-        return divmod(pos, self.bitboard_manager.stride)
-        
-    def select_rollout_move(
+    def get_rollout_move(
         self,
         board_bit: int,
         player_bit: int,
         win_length: int,
-        candidate_moves: list[tuple[int, int]]
-    ) -> tuple[int, int] | None:
+        candidate_moves_bit: int
+    ) -> tuple[int, int]:
         
         opponent_bit = self.bitboard_manager.get_opponent_bit(
             board_bit,
@@ -129,10 +113,10 @@ class MCTSHeuristicAgent:
                 )
             )
             if both_open_bit:
-                return self.get_random_move_from_bits(both_open_bit)
+                return self.bitboard_manager.get_random_move_from_bit(both_open_bit)
 
             if one_open_bit:
-                return self.get_random_move_from_bits(one_open_bit)
+                return self.bitboard_manager.get_random_move_from_bit(one_open_bit)
 
             _, _, both_open_bit, one_open_bit = (
                 self.bitboard_manager.get_extendable_info(
@@ -143,22 +127,13 @@ class MCTSHeuristicAgent:
             )
 
             if both_open_bit:
-                return self.get_random_move_from_bits(both_open_bit)
+                return self.bitboard_manager.get_random_move_from_bit(both_open_bit)
 
             if one_open_bit:
-                return self.get_random_move_from_bits(one_open_bit)
+                return self.bitboard_manager.get_random_move_from_bit(one_open_bit)
         
-        while candidate_moves:
-            random_index = random.randrange(len(candidate_moves))
-            move = candidate_moves[random_index]
-            candidate_moves[random_index], candidate_moves[-1] = (
-                candidate_moves[-1], candidate_moves[random_index]
-            )
-            candidate_moves.pop()
-            if self.bitboard_manager.can_play(board_bit, move):
-                return move
-        return None
-
+        return self.bitboard_manager.get_random_move_from_bit(candidate_moves_bit)
+    
     def roll_out(
         self,
         board_bit: int,
@@ -168,31 +143,31 @@ class MCTSHeuristicAgent:
     ) -> str:
         is_created_by_agent = not is_agent_turn
         turn = is_agent_turn
-        candidate_moves = self.bitboard_manager.get_candidate_moves(board_bit)
+        candidate_moves_bit = self.bitboard_manager.get_candidate_moves_bit(board_bit)
 
-        while candidate_moves and not self.bitboard_manager.is_draw(
+        while candidate_moves_bit and not self.bitboard_manager.is_draw(
             board_bit,
             player_bit,
             win_length,
         ):
             move = None
             if turn == is_agent_turn:
-                move = self.select_rollout_move(
+                move = self.get_rollout_move(
                     board_bit,
                     player_bit,
                     win_length,
-                    candidate_moves
+                    candidate_moves_bit
                 )
             else:
                 opponent_bit = self.bitboard_manager.get_opponent_bit(
                     board_bit,
                     player_bit
                 )
-                move = self.select_rollout_move(
+                move = self.get_rollout_move(
                     board_bit,
                     opponent_bit,
                     win_length,
-                    candidate_moves
+                    candidate_moves_bit
                 )
 
             board_bit, player_bit = self.bitboard_manager.play_move(
@@ -214,10 +189,7 @@ class MCTSHeuristicAgent:
                 return "loss" if is_created_by_agent else "win"
 
             turn = not turn
-            r, c = move
-            mask_bit = self.bitboard_manager.get_mask_bit(r, c)
-            next_moves = self.bitboard_manager.get_candidate_moves(mask_bit)
-            candidate_moves.extend(next_moves)    
+            candidate_moves_bit = self.bitboard_manager.get_candidate_moves_bit(board_bit)
 
         return "draw"
 
@@ -278,9 +250,7 @@ class MCTSHeuristicAgent:
                 next_player_bit,
             )
             if child_node is None:
-                candidate_moves = self.bitboard_manager.get_candidate_moves(
-                    next_board_bit
-                )
+                candidate_moves = self.bitboard_manager.get_candidate_moves(next_board_bit)
                 child_node = MCTSNode(candidate_moves)
                 self.bitboard_manager.set_element_to_table(
                     next_board_bit,

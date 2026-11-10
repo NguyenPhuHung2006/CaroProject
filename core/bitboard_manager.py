@@ -119,44 +119,75 @@ class BitBoardManager:
         mask_bit = self.get_mask_bit(r, c)
         return (board_bit & mask_bit) == 0
 
+    def get_candidate_moves_bit(
+        self,
+        board_bit: int,
+        radius: int = 1,
+    ) -> int:
+        if radius < 1:
+            return []
+
+        if board_bit == 0:
+            r, c = self.n_rows // 2, self.n_cols // 2
+            return self.get_mask_bit(r, c)
+        
+        stride = self.stride
+        expanded_bit = board_bit
+
+        for _ in range(radius):
+            expanded_bit |= expanded_bit << 1
+            expanded_bit |= expanded_bit >> 1
+            expanded_bit |= expanded_bit << stride
+            expanded_bit |= expanded_bit >> stride
+            expanded_bit &= self.board_mask
+
+        candidates_bit = expanded_bit & ~board_bit
+        return candidates_bit
+    
+    def get_moves_from_bit(
+        self,
+        bit: int,
+        max_candidates: int | None = None,
+        shuffle: bool = False
+    ) -> list[tuple[int, int]]:
+        moves = []
+        
+        while bit:
+            mask_bit = bit & -bit
+            mask_index = mask_bit.bit_length() - 1
+            r, c = mask_index // self.stride, mask_index % self.stride
+            moves.append((r, c))
+            bit ^= mask_bit
+            
+        if shuffle:
+            random.shuffle(moves)
+        if max_candidates is not None:
+            moves = moves[:max_candidates]
+        return moves
+    
     def get_candidate_moves(
         self,
         board_bit: int,
         radius: int = 1,
         max_candidates: int | None = None,
-        shuffle: bool = False,
+        shuffle: bool = False
     ) -> list[tuple[int, int]]:
-        if radius < 1:
-            return []
+        candidate_bit = self.get_candidate_moves_bit(board_bit, radius)
+        candidate_moves = self.get_moves_from_bit(candidate_bit, max_candidates, shuffle)
+        return candidate_moves
 
-        if board_bit == 0:
-            return [(self.n_rows // 2, self.n_cols // 2)]
-
-        stride = self.stride
-        expanded = board_bit
-
-        for _ in range(radius):
-            expanded |= expanded << 1
-            expanded |= expanded >> 1
-            expanded |= expanded << stride
-            expanded |= expanded >> stride
-            expanded &= self.board_mask
-
-        candidates = expanded & ~board_bit
-        moves = []
-
-        while candidates:
-            mask_bit = candidates & -candidates
-            mask_index = mask_bit.bit_length() - 1
-            r, c = mask_index // self.stride, mask_index % self.stride
-            moves.append((r, c))
-            candidates ^= mask_bit
-
-        if shuffle:
-            random.shuffle(moves)
-        if max_candidates:
-            moves = moves[:max_candidates]
-        return moves
+    def get_random_move_from_bit(self, bit: int) -> tuple[int, int]:
+        index = random.randrange(bit.bit_count())
+        mask_bit = bit
+        
+        while index > 0:
+            mask_bit &= mask_bit - 1
+            index -= 1
+         
+        mask_bit = mask_bit & -mask_bit
+        pos = mask_bit.bit_length() - 1
+        
+        return divmod(pos, self.stride)
 
     def get_extendable_info(
         self,
