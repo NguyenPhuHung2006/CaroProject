@@ -56,23 +56,16 @@ class MinimaxAgent:
     ) -> float:
         score = 0
         for length in range(2, win_length):
-            count_open, _ = self.bitboard_manager.get_extendable_info(
+            count_both_open, count_one_open, _, _ = self.bitboard_manager.get_extendable_info(
                 board_bit,
                 player_bit,
                 length,
             )
-            count_one_block, _ = self.bitboard_manager.get_extendable_info(
-                board_bit,
-                player_bit,
-                length,
-                require_one_blocked_end=True,
-            )
-            
             w_open = 10**length
             w_one_block = w_open // 10
             score += (
-                w_open * log1p(count_open)
-                + w_one_block * log1p(count_one_block)
+                w_open * log1p(count_both_open)
+                + w_one_block * log1p(count_one_open)
             )
         return score
 

@@ -163,12 +163,15 @@ class BitBoardManager:
         board_bit: int,
         player_bit: int,
         length: int,
-        require_one_blocked_end: bool = False,
-    ) -> tuple[int, list[tuple[int, int]]]:
+    ) -> tuple[int, int, int, int]:
+
         dirs = (1, self.stride, self.stride + 1, self.stride - 1)
 
-        count = 0
-        moves_bit = 0
+        both_open_bit = 0
+        one_open_bit = 0
+        count_both_open = 0
+        count_one_open = 0
+
         empty_bit = self.board_mask & ~board_bit
 
         for d in dirs:
@@ -181,34 +184,21 @@ class BitBoardManager:
                 bit = consecutive_bit & -consecutive_bit
                 consecutive_bit ^= bit
 
-                left_bit = (bit >> d)
-                right_bit = (bit << (d * length))
+                left_bit = bit >> d
+                right_bit = bit << (d * length)
 
                 if left_bit & player_bit or right_bit & player_bit:
                     continue
-                
+
                 left_open_bit = left_bit & empty_bit
                 right_open_bit = right_bit & empty_bit
 
-                is_left_open = bool(left_open_bit)
-                is_right_open = bool(right_open_bit)
+                if left_open_bit and right_open_bit:
+                    both_open_bit |= left_open_bit | right_open_bit
+                    count_both_open += 1
 
-                if require_one_blocked_end:
-                    if is_left_open == is_right_open:
-                        continue
-                else:
-                    if not (is_left_open and is_right_open):
-                        continue
+                elif left_open_bit or right_open_bit:
+                    one_open_bit |= left_open_bit | right_open_bit
+                    count_one_open += 1
 
-                count += 1
-                moves_bit |= left_open_bit | right_open_bit
-        
-        moves = []
-        while moves_bit:
-            bit = moves_bit & -moves_bit
-            moves_bit ^= bit
-
-            pos = bit.bit_length() - 1
-            moves.append(divmod(pos, self.stride))
-
-        return count, list(moves)
+        return count_both_open, count_one_open, both_open_bit, one_open_bit

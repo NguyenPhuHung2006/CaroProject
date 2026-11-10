@@ -90,6 +90,22 @@ class MCTSHeuristicAgent:
         self.root = None
         self.stats = {"simulations": 0, "strategy": "MCTS"}
         
+    def get_random_move_from_bits(
+        self,
+        moves_bit: int,
+    ) -> tuple[int, int]:
+
+        index = random.randrange(moves_bit.bit_count())
+
+        while index > 0:
+            moves_bit &= moves_bit - 1
+            index -= 1
+
+        bit = moves_bit & -moves_bit
+        pos = bit.bit_length() - 1
+
+        return divmod(pos, self.bitboard_manager.stride)
+        
     def select_rollout_move(
         self,
         board_bit: int,
@@ -104,39 +120,32 @@ class MCTSHeuristicAgent:
         )
         
         for length in range(win_length - 1, 2, -1):
-            count, move = self.bitboard_manager.get_extendable_info(
-                board_bit,
-                player_bit,
-                length,
+            _, _, both_open_bit, one_open_bit = (
+                self.bitboard_manager.get_extendable_info(
+                    board_bit,
+                    player_bit,
+                    length,
+                )
             )
-            if count > 0:
-                return random.choice(move)
-            
-            count, move = self.bitboard_manager.get_extendable_info(
-                board_bit,
-                player_bit,
-                length,
-                require_one_blocked_end=True
+            if both_open_bit:
+                return self.get_random_move_from_bits(both_open_bit)
+
+            if one_open_bit:
+                return self.get_random_move_from_bits(one_open_bit)
+
+            _, _, both_open_bit, one_open_bit = (
+                self.bitboard_manager.get_extendable_info(
+                    board_bit,
+                    opponent_bit,
+                    length,
+                )
             )
-            if count > 0:
-                return random.choice(move)
-            
-            count, move = self.bitboard_manager.get_extendable_info(
-                board_bit,
-                opponent_bit,
-                length
-            )
-            if count > 0:
-                return random.choice(move)
-            
-            count, move = self.bitboard_manager.get_extendable_info(
-                board_bit,
-                opponent_bit,
-                length,
-                require_one_blocked_end=True
-            )
-            if count > 0:
-                return random.choice(move)
+
+            if both_open_bit:
+                return self.get_random_move_from_bits(both_open_bit)
+
+            if one_open_bit:
+                return self.get_random_move_from_bits(one_open_bit)
         
         while candidate_moves:
             random_index = random.randrange(len(candidate_moves))
