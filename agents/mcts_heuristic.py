@@ -6,56 +6,57 @@ from core.agent_registry import AgentSpec, ParameterSpec
 from core.bitboard_manager import BitBoardManager
 import math
 
-
-class MCTSNode:
-    def __init__(self, untried_moves: list[tuple[int, int]]):
+class MCTSEdge:
+    def __init__(self, move: tuple[int, int], child):
+        self.move = move
+        self.child = child
         self.n_visits = 0
         self.total_reward = 0
-        self.candidates = []
-        self.untried_moves = untried_moves
-
+        
     def compute_uct(self, C: float, n_prev_visits: int):
         exploitation = self.total_reward / self.n_visits
         exploration = C * math.sqrt(
             math.log(n_prev_visits) / self.n_visits
         )
-
         return exploitation + exploration
 
+class MCTSNode:
+    def __init__(self, untried_moves: list[tuple[int, int]]):
+        self.n_visits = 0
+        self.edges = []
+        self.untried_moves = untried_moves
+
     def get_max_uct(self, C: float, eps=1e-5):
-        node = None
+        best_node = None
+        best_edge = None
         best_move = None
         max_uct = -float("inf")
-        count = 0
-        for move, child_node in self.candidates:
-            uct = child_node.compute_uct(C, self.n_visits)
+        for edge in self.edges:
+            uct = edge.compute_uct(C, self.n_visits)
             if uct > max_uct:
                 max_uct = uct
-                node = child_node
-                best_move = move
-                count = 1
+                best_node = edge.child
+                best_edge = edge
+                best_move = edge.move
             elif abs(uct - max_uct) <= eps:
-                count += 1
-                if random.randrange(count) == 0:
-                    node = child_node
-                    best_move = move
+                if random.randrange(2) == 0:
+                    best_node = edge.child
+                    best_edge = edge
+                    best_move = edge.move
 
-        return node, best_move
+        return best_node, best_edge, best_move
 
-    def get_max_visit(self):
+    def get_max_visit_move(self):
         best_move = None
         max_visit = -float("inf")
-        count = 0
-        for move, child_node in self.candidates:
-            if child_node.n_visits > max_visit:
-                best_move = move
-                max_visit = child_node.n_visits
-                count = 1
-            elif child_node.n_visits == max_visit:
-                count += 1
-                if random.randrange(count) == 0:
-                    best_move = move
-                    max_visit = child_node.n_visits
+        for edge in self.edges:
+            if edge.n_visits > max_visit:
+                best_move = edge.move
+                max_visit = edge.n_visits
+            elif edge.n_visits == max_visit:
+                if random.randrange(2) == 0:
+                    best_move = edge.move
+                    max_visit = edge.n_visits
 
         return best_move
 
@@ -249,10 +250,10 @@ class MCTSHeuristicAgent:
             )
 
         if current_state:
-            node.total_reward += self.REWARD_MAP[current_state]
-            return self.REVERT_MAP[current_state]
+            return current_state
 
         next_move = None
+        next_edge = None
         child_node = None
         if node.untried_moves:
             random_index = random.randrange(len(node.untried_moves))
@@ -263,7 +264,7 @@ class MCTSHeuristicAgent:
             )
             node.untried_moves.pop()
         else:
-            child_node, next_move = node.get_max_uct(self.C)
+            child_node, next_edge, next_move = node.get_max_uct(self.C)
 
         next_board_bit, next_player_bit = self.bitboard_manager.play_move(
             board_bit,
@@ -286,7 +287,8 @@ class MCTSHeuristicAgent:
                     next_player_bit,
                     child_node,
                 )
-            node.candidates.append((next_move, child_node))
+            next_edge = MCTSEdge(next_move, child_node)
+            node.edges.append(next_edge)
 
         state = self.simulate(
             child_node,
@@ -295,7 +297,8 @@ class MCTSHeuristicAgent:
             win_length,
             not is_agent_turn,
         )
-        node.total_reward += self.REWARD_MAP[state]
+        next_edge.total_reward += self.REWARD_MAP[state]
+        next_edge.n_visits += 1
         return self.REVERT_MAP[state]
 
     def choose_move(
@@ -340,7 +343,7 @@ class MCTSHeuristicAgent:
             self.simulate(self.root, board_bit, player_bit, win_length)
             simulations += 1
 
-        best_move = self.root.get_max_visit()
+        best_move = self.root.get_max_visit_move()
         return best_move
 
     def get_stats(self) -> dict[str, object]:
