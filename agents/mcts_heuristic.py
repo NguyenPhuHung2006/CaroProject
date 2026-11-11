@@ -70,6 +70,7 @@ class MCTSHeuristicAgent:
         WIN_SCORE: float,
         DRAW_SCORE: float,
         LOSS_SCORE,
+        MAX_ROLLOUT_LENGTH,
     ) -> None:
         self.NUM_SIMULATIONS = NUM_SIMULATIONS
         self.C = C
@@ -89,6 +90,7 @@ class MCTSHeuristicAgent:
         }
         self.bitboard_manager = None
         self.root = None
+        self.MAX_ROLLOUT_LENGTH = MAX_ROLLOUT_LENGTH
         self.stats = {"simulations": 0, "strategy": "MCTS"}
         
     def get_rollout_move(
@@ -104,7 +106,7 @@ class MCTSHeuristicAgent:
             player_bit
         )
         
-        for length in range(win_length - 1, 2, -1):
+        for length in range(win_length - 1, 1, -1):
             _, _, both_open_bit, one_open_bit = (
                 self.bitboard_manager.get_extendable_info(
                     board_bit,
@@ -145,31 +147,22 @@ class MCTSHeuristicAgent:
         turn = is_agent_turn
         candidate_moves_bit = self.bitboard_manager.get_candidate_moves_bit(board_bit)
 
-        while candidate_moves_bit and not self.bitboard_manager.is_draw(
-            board_bit,
-            player_bit,
-            win_length,
-        ):
+        for _ in range(self.MAX_ROLLOUT_LENGTH):
+            if candidate_moves_bit == 0:
+                break
             move = None
-            if turn == is_agent_turn:
-                move = self.get_rollout_move(
-                    board_bit,
-                    player_bit,
-                    win_length,
-                    candidate_moves_bit
-                )
-            else:
-                opponent_bit = self.bitboard_manager.get_opponent_bit(
-                    board_bit,
-                    player_bit
-                )
-                move = self.get_rollout_move(
-                    board_bit,
-                    opponent_bit,
-                    win_length,
-                    candidate_moves_bit
-                )
-
+            opponent_bit = self.bitboard_manager.get_opponent_bit(
+                board_bit,
+                player_bit
+            )
+            current_player_bit = player_bit if turn == is_agent_turn else opponent_bit
+            move = self.get_rollout_move(
+                board_bit,
+                current_player_bit,
+                win_length,
+                candidate_moves_bit
+            )
+            
             board_bit, player_bit = self.bitboard_manager.play_move(
                 board_bit,
                 player_bit,
@@ -313,6 +306,7 @@ class MCTSHeuristicAgent:
             self.simulate(self.root, board_bit, player_bit, win_length)
             simulations += 1
 
+        self.stats["simulations"] = simulations
         best_move = self.root.get_max_visit_move()
         return best_move
 
@@ -352,6 +346,14 @@ def register_agent(registry) -> None:
                     5.0,
                     0.01,
                     3600,
+                ),
+                ParameterSpec(
+                    "MAX_ROLLOUT_LENGTH",
+                    "Max rollout length",
+                    int,
+                    9,
+                    3,
+                    400,
                 ),
                 ParameterSpec(
                     "WIN_SCORE",

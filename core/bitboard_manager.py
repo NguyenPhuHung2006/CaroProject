@@ -86,6 +86,12 @@ class BitBoardManager:
     ) -> bool:
         opponent_bit = self.get_opponent_bit(board_bit, player_bit)
         return self.is_win(opponent_bit, win_length)
+    
+    def is_full(
+        self,
+        board_bit
+    ):
+        return board_bit.bit_count() == self.n_rows * self.n_cols
 
     def is_draw(
         self,
@@ -94,8 +100,7 @@ class BitBoardManager:
         win_length: int,
     ) -> bool:
         opponent_bit = self.get_opponent_bit(board_bit, player_bit)
-        occupied_bit = player_bit | opponent_bit
-        is_full = occupied_bit.bit_count() == self.n_rows * self.n_cols
+        is_full = self.is_full(board_bit)
         return (
             is_full
             and (not self.is_win(player_bit, win_length))
