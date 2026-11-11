@@ -48,7 +48,7 @@ class MinimaxAgent:
             raise ValueError(f"max score has to be larger than 0, but got {max_score}")
         return max(-max_score, min(max_score, score))
 
-    def score_patterns(
+    def compute_score(
         self, 
         board_bit: int, 
         player_bit: int, 
@@ -89,12 +89,12 @@ class MinimaxAgent:
         if self.bitboard_manager.is_win(opponent_bit, win_length):
             return -max_score
         
-        player_score = self.score_patterns(
+        player_score = self.compute_score(
             board_bit, 
             player_bit, 
             win_length
         )
-        opponent_score = self.score_patterns(
+        opponent_score = self.compute_score(
             board_bit, 
             opponent_bit, 
             win_length
