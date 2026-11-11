@@ -1,6 +1,7 @@
 from random import choice
 import random
 import time
+from math import log1p, tanh
 
 from core.agent_registry import AgentSpec, ParameterSpec
 from core.bitboard_manager import BitBoardManager
@@ -68,29 +69,17 @@ class MCTSHeuristicAgent:
         C: float,
         TIME_LIMIT: float,
         WIN_SCORE: float,
-        DRAW_SCORE: float,
-        LOSS_SCORE,
-        MAX_ROLLOUT_LENGTH,
+        MAX_ROLLOUT_LENGTH: int,
     ) -> None:
         self.NUM_SIMULATIONS = NUM_SIMULATIONS
         self.C = C
         self.TIME_LIMIT = TIME_LIMIT
         self.WIN_SCORE = WIN_SCORE
-        self.DRAW_SCORE = DRAW_SCORE
-        self.LOSS_SCORE = LOSS_SCORE
-        self.REWARD_MAP = {
-            "win": WIN_SCORE,
-            "loss": LOSS_SCORE,
-            "draw": DRAW_SCORE,
-        }
-        self.REVERT_MAP = {
-            "win": "loss",
-            "loss": "win",
-            "draw": "draw",
-        }
+        self.LOSS_SCORE = -WIN_SCORE
+        self.DRAW_SCORE = 0
+        self.MAX_ROLLOUT_LENGTH = MAX_ROLLOUT_LENGTH
         self.bitboard_manager = None
         self.root = None
-        self.MAX_ROLLOUT_LENGTH = MAX_ROLLOUT_LENGTH
         self.stats = {"simulations": 0, "strategy": "MCTS"}
         
     def get_rollout_move(
@@ -136,13 +125,69 @@ class MCTSHeuristicAgent:
         
         return self.bitboard_manager.get_random_move_from_bit(candidate_moves_bit)
     
+    def clip(
+        self,
+        score: float,
+        max_score: float
+    ) -> float:
+        if max_score <= 0:
+            raise ValueError(f"max score has to be larger than 0, but got {max_score}")
+        return max(-max_score, min(max_score, score))
+    
+    def compute_score(
+        self,
+        board_bit: int,
+        player_bit: int,
+        win_length: int
+    ) -> float:
+        score = 0
+        for length in range(2, win_length):
+            count_both_open, count_one_open, _, _ = self.bitboard_manager.get_extendable_info(
+                board_bit,
+                player_bit,
+                length,
+            )
+            w_open = 10**length
+            w_one_block = w_open // 10
+            score += (
+                w_open * log1p(count_both_open)
+                + w_one_block * log1p(count_one_open)
+            )
+        return score
+    
+    def evaluate(
+        self,
+        board_bit: int,
+        player_bit: int,
+        win_length: int
+    ) -> float:
+        opponent_bit = self.bitboard_manager.get_opponent_bit(
+            board_bit,
+            player_bit
+        )
+        max_score = 10**win_length
+        player_score = self.compute_score(
+            board_bit, 
+            player_bit, 
+            win_length
+        )
+        opponent_score = self.compute_score(
+            board_bit, 
+            opponent_bit, 
+            win_length
+        )
+        score = player_score - opponent_score
+        score = self.clip(score, max_score)
+        score = 2 * score / max_score
+        return tanh(score)
+    
     def roll_out(
         self,
         board_bit: int,
         player_bit: int,
         win_length: int,
         is_agent_turn: bool,
-    ) -> str:
+    ) -> float:
         is_created_by_agent = not is_agent_turn
         turn = is_agent_turn
         candidate_moves_bit = self.bitboard_manager.get_candidate_moves_bit(board_bit)
@@ -173,18 +218,23 @@ class MCTSHeuristicAgent:
                 player_bit, 
                 win_length
             ):
-                return "win" if is_created_by_agent else "loss"
+                return self.WIN_SCORE if is_created_by_agent else self.LOSS_SCORE
             if self.bitboard_manager.is_opponent_win(
                 board_bit,
                 player_bit,
                 win_length
             ):
-                return "loss" if is_created_by_agent else "win"
+                return self.LOSS_SCORE if is_created_by_agent else self.WIN_SCORE
 
             turn = not turn
             candidate_moves_bit = self.bitboard_manager.get_candidate_moves_bit(board_bit)
 
-        return "draw"
+        heuristic_score = self.evaluate(
+            board_bit,
+            player_bit,
+            win_length
+        )
+        return heuristic_score if is_created_by_agent else -heuristic_score
 
     def simulate(
         self,
@@ -193,9 +243,9 @@ class MCTSHeuristicAgent:
         player_bit: int,
         win_length: int,
         is_agent_turn: bool = True,
-    ) -> str:
+    ) -> float:
         node.n_visits += 1
-        current_state = None
+        current_score = None
         is_agent_win = self.bitboard_manager.is_win(player_bit, win_length)
         is_opponent_win = self.bitboard_manager.is_opponent_win(
             board_bit,
@@ -203,19 +253,19 @@ class MCTSHeuristicAgent:
             win_length,
         )
         if is_agent_win or is_opponent_win:
-            current_state = "win"
+            current_score = self.WIN_SCORE
         if self.bitboard_manager.is_draw(board_bit, player_bit, win_length):
-            current_state = "draw"
-        if current_state is None and node.n_visits == 1:
-            current_state = self.roll_out(
+            current_score = self.DRAW_SCORE
+        if current_score is None and node.n_visits == 1:
+            current_score = self.roll_out(
                 board_bit,
                 player_bit,
                 win_length,
                 is_agent_turn,
             )
 
-        if current_state:
-            return current_state
+        if current_score is not None:
+            return current_score
 
         next_move = None
         next_edge = None
@@ -253,16 +303,16 @@ class MCTSHeuristicAgent:
             next_edge = MCTSEdge(next_move, child_node)
             node.edges.append(next_edge)
 
-        state = self.simulate(
+        score = self.simulate(
             child_node,
             next_board_bit,
             next_player_bit,
             win_length,
             not is_agent_turn,
         )
-        next_edge.total_reward += self.REWARD_MAP[state]
+        next_edge.total_reward += score
         next_edge.n_visits += 1
-        return self.REVERT_MAP[state]
+        return -score
 
     def choose_move(
         self,
@@ -360,22 +410,6 @@ def register_agent(registry) -> None:
                     "Win score",
                     float,
                     1,
-                    0,
-                    1,
-                ),
-                ParameterSpec(
-                    "DRAW_SCORE",
-                    "Draw score",
-                    float,
-                    0.5,
-                    0,
-                    1,
-                ),
-                ParameterSpec(
-                    "LOSS_SCORE",
-                    "Loss score",
-                    float,
-                    0,
                     0,
                     1,
                 ),
