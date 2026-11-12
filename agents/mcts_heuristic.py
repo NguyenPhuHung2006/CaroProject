@@ -1,7 +1,7 @@
 from random import choice
 import random
 import time
-from math import log1p, tanh
+from math import log2
 
 from core.agent_registry import AgentSpec, ParameterSpec
 from core.bitboard_manager import BitBoardManager
@@ -82,6 +82,53 @@ class MCTSHeuristicAgent:
         self.root = None
         self.stats = {"simulations": 0, "strategy": "MCTS"}
         
+    def compute_score(
+        self,
+        board_bit: int,
+        player_bit: int,
+        win_length: int
+    ) -> float:
+        score = 0
+        for length in range(2, win_length):
+            count_both_open, count_one_open, _, _ = self.bitboard_manager.get_extendable_info(
+                board_bit,
+                player_bit,
+                length
+            )
+            w_open = length
+            w_one_block = length - 0.5
+            score += (
+                w_open * log2(1 + count_both_open)
+                + w_one_block * log2(1 + count_one_open)
+            )
+        return score
+
+    def evaluate(
+        self,
+        board_bit: int,
+        player_bit: int,
+        win_length: int
+    ) -> float:
+        opponent_bit = self.bitboard_manager.get_opponent_bit(
+            board_bit,
+            player_bit
+        )
+        max_score = win_length
+        player_score = self.compute_score(
+            board_bit, 
+            player_bit, 
+            win_length
+        )
+        opponent_score = self.compute_score(
+            board_bit, 
+            opponent_bit, 
+            win_length
+        )
+        score = player_score - opponent_score
+        score = self.clip(score, max_score)
+        score /= max_score
+        return score
+        
     def get_rollout_move(
         self,
         board_bit: int,
@@ -95,7 +142,23 @@ class MCTSHeuristicAgent:
             player_bit
         )
         
-        for length in range(win_length - 1, 1, -1):
+        player_winning_moves_bit = self.bitboard_manager.get_winning_moves_bit(
+            player_bit,
+            candidate_moves_bit,
+            win_length
+        )
+        if player_winning_moves_bit > 0:
+            return self.bitboard_manager.get_random_move_from_bit(player_winning_moves_bit)
+        
+        opponent_winning_moves_bit = self.bitboard_manager.get_winning_moves_bit(
+            opponent_bit,
+            candidate_moves_bit,
+            win_length
+        )
+        if opponent_winning_moves_bit > 0:
+            return self.bitboard_manager.get_random_move_from_bit(opponent_winning_moves_bit)
+        
+        for length in range(win_length - 2, 1, -1):
             _, _, both_open_bit, one_open_bit = (
                 self.bitboard_manager.get_extendable_info(
                     board_bit,
@@ -133,53 +196,6 @@ class MCTSHeuristicAgent:
         if max_score <= 0:
             raise ValueError(f"max score has to be larger than 0, but got {max_score}")
         return max(-max_score, min(max_score, score))
-    
-    def compute_score(
-        self,
-        board_bit: int,
-        player_bit: int,
-        win_length: int
-    ) -> float:
-        score = 0
-        for length in range(2, win_length):
-            count_both_open, count_one_open, _, _ = self.bitboard_manager.get_extendable_info(
-                board_bit,
-                player_bit,
-                length,
-            )
-            w_open = 10**length
-            w_one_block = w_open // 10
-            score += (
-                w_open * log1p(count_both_open)
-                + w_one_block * log1p(count_one_open)
-            )
-        return score
-    
-    def evaluate(
-        self,
-        board_bit: int,
-        player_bit: int,
-        win_length: int
-    ) -> float:
-        opponent_bit = self.bitboard_manager.get_opponent_bit(
-            board_bit,
-            player_bit
-        )
-        max_score = 10**win_length
-        player_score = self.compute_score(
-            board_bit, 
-            player_bit, 
-            win_length
-        )
-        opponent_score = self.compute_score(
-            board_bit, 
-            opponent_bit, 
-            win_length
-        )
-        score = player_score - opponent_score
-        score = self.clip(score, max_score)
-        score = 2 * score / max_score
-        return tanh(score)
     
     def roll_out(
         self,

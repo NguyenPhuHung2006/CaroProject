@@ -238,3 +238,24 @@ class BitBoardManager:
                     count_one_open += 1
 
         return count_both_open, count_one_open, both_open_bit, one_open_bit
+    
+    def get_winning_moves_bit(
+        self,
+        player_bit: int,
+        candidate_moves_bit: int,
+        win_length: int,
+    ) -> int:
+        
+        winning_moves_bit = 0
+
+        while candidate_moves_bit:
+            move_bit = candidate_moves_bit & -candidate_moves_bit
+            candidate_moves_bit ^= move_bit
+
+            if self.is_win(
+                player_bit | move_bit,
+                win_length,
+            ):
+                winning_moves_bit |= move_bit
+
+        return winning_moves_bit
