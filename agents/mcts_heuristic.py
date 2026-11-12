@@ -205,7 +205,7 @@ class MCTSHeuristicAgent:
         is_agent_turn: bool,
     ) -> float:
         is_created_by_agent = not is_agent_turn
-        turn = is_agent_turn
+        agent_turn = is_agent_turn
         candidate_moves_bit = self.bitboard_manager.get_candidate_moves_bit(board_bit)
 
         for _ in range(self.MAX_ROLLOUT_LENGTH):
@@ -216,7 +216,7 @@ class MCTSHeuristicAgent:
                 board_bit,
                 player_bit
             )
-            current_player_bit = player_bit if turn == is_agent_turn else opponent_bit
+            current_player_bit = player_bit if agent_turn else opponent_bit
             move = self.get_rollout_move(
                 board_bit,
                 current_player_bit,
@@ -228,7 +228,7 @@ class MCTSHeuristicAgent:
                 board_bit,
                 player_bit,
                 move,
-                turn
+                agent_turn
             )
             if self.bitboard_manager.is_win(
                 player_bit, 
@@ -242,8 +242,15 @@ class MCTSHeuristicAgent:
             ):
                 return self.LOSS_SCORE if is_created_by_agent else self.WIN_SCORE
 
-            turn = not turn
+            agent_turn = not agent_turn
             candidate_moves_bit = self.bitboard_manager.get_candidate_moves_bit(board_bit)
+            
+        if self.bitboard_manager.is_draw(
+            board_bit,
+            player_bit,
+            win_length
+        ):
+            return self.DRAW_SCORE
 
         heuristic_score = self.evaluate(
             board_bit,
