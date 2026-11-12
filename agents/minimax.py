@@ -25,12 +25,10 @@ class MinimaxAgent:
         MAX_DEPTH: int,
         MAX_CANDIDATES: int,
         WIN_SCORE: float,
-        TIME_LIMIT: float,
     ) -> None:
         self.MAX_DEPTH = MAX_DEPTH
         self.MAX_CANDIDATES = MAX_CANDIDATES
         self.WIN_SCORE = WIN_SCORE
-        self.TIME_LIMIT = TIME_LIMIT
         self.bitboard_manager = None
         self.stats = {
             "nodes_evaluated": 0,
@@ -277,14 +275,6 @@ def register_agent(registry) -> None:
                     float,
                     1_000_000.0,
                     1,
-                ),
-                ParameterSpec(
-                    "TIME_LIMIT",
-                    "Time limit (seconds)",
-                    float,
-                    5.0,
-                    0.01,
-                    3600,
                 ),
             ],
             statistics=["time_decide", "nodes_evaluated", "cutoffs", "reused_nodes"],
