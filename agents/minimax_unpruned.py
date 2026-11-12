@@ -34,7 +34,6 @@ class MinimaxUnprunedAgent:
         self.bitboard_manager = None
         self.stats = {
             "nodes_evaluated": 0,
-            "strategy": "Minimax",
         }
 
     def score_patterns(self, board_bit: int, player_bit: int, win_length: int):

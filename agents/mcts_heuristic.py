@@ -80,7 +80,7 @@ class MCTSHeuristicAgent:
         self.MAX_ROLLOUT_LENGTH = MAX_ROLLOUT_LENGTH
         self.bitboard_manager = None
         self.root = None
-        self.stats = {"simulations": 0, "reused_nodes": 0, "nodes_evaluated": 0, "strategy": "MCTS"}
+        self.stats = {"simulations": 0, "reused_nodes": 0, "nodes_evaluated": 0}
         
     def compute_score(
         self,

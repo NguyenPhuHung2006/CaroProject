@@ -34,7 +34,6 @@ class MinimaxAgent:
             "nodes_evaluated": 0,
             "cutoffs": 0,
             "reused_nodes": 0,
-            "strategy": "Minimax",
         }
 
     def compute_score(

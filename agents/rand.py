@@ -9,7 +9,7 @@ class RandomAgent:
     def __init__(self, seed: int) -> None:
         self.rng = random.Random(seed)
         self.bitboard_manager = None
-        self.stats = {"strategy": "Random"}
+        self.stats = {}
 
     def choose_move(
         self,

@@ -88,7 +88,7 @@ class MCTSRandomAgent:
         }
         self.bitboard_manager = None
         self.root = None
-        self.stats = {"simulations": 0, "strategy": "MCTS"}
+        self.stats = {"simulations": 0}
         
     def select_rollout_move(
         self,

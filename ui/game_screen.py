@@ -164,24 +164,35 @@ class GameScreen:
         )
         self.details_modal_rect = relative_rect(self.surface, 0.17, 0.12, 0.66, 0.76)
 
-        # Reserve a separate clipped area for each player's statistics.  The
-        # content can be longer than this area and is reachable with the mouse
-        # wheel rather than being silently truncated.
+        # Give each player's statistics all the vertical space available before
+        # the next player's heading / panel bottom.  In particular, Player 2's
+        # list extends to the bottom of the side panel instead of being limited
+        # to the nominal player-row height.  Scrolling is only needed when the
+        # resulting content is taller than its actual viewport.
         panel = self.side_rect
-        if self.simulation:
-            content_top = panel.y + panel.height * 0.31
-        else:
-            content_top = panel.y + panel.height * 0.15
-        row_height = panel.height * (0.245 if self.simulation else 0.29)
+        player_positions, _ = self._get_player_detail_positions()
         self.stat_viewports = {}
+        stat_x = round(panel.x + panel.width * 0.11)
+        stat_width = max(1, round(panel.width * 0.82))
+        stat_top_offset = round(panel.height * 0.095)
+        bottom_padding = round(panel.height * 0.025)
+        player_one_bottom_padding = round(panel.height * 0.035)
+
         for player in (1, 2):
-            player_y = round(content_top + (player - 1) * row_height)
-            stat_top = player_y + round(panel.height * 0.095)
-            stat_bottom = player_y + round(row_height) - round(panel.height * 0.018)
+            player_y = player_positions[player]
+            stat_top = player_y + stat_top_offset
+            if player == 1:
+                # Stop before Player 2's heading so the two players' details
+                # never overlap, while allowing Player 1 to use the full gap.
+                stat_bottom = player_positions[2] - player_one_bottom_padding
+            else:
+                # Use the otherwise-empty space below Player 2's heading.
+                stat_bottom = panel.bottom - bottom_padding
+
             self.stat_viewports[player] = pygame.Rect(
-                round(panel.x + panel.width * 0.11),
+                stat_x,
                 stat_top,
-                max(1, round(panel.width * 0.82)),
+                stat_width,
                 max(1, stat_bottom - stat_top),
             )
 
@@ -200,6 +211,32 @@ class GameScreen:
                 max(1, round(column_width * 0.91)),
                 max(1, round(modal.height * 0.355)),
             )
+
+    def _get_player_detail_positions(self):
+        """Return player row positions with balanced lower spacing.
+
+        Player 1 stays at the existing content anchor. The remaining space
+        after both rows is split evenly between the gap separating the players
+        and the empty space beneath Player 2.
+        """
+        panel = self.side_rect
+        if self.simulation:
+            content_top = panel.y + panel.height * 0.31
+            row_height = panel.height * 0.245
+        else:
+            content_top = panel.y + panel.height * 0.15
+            row_height = panel.height * 0.29
+
+        remaining_space = max(
+            0.0,
+            panel.bottom - (content_top + 2 * row_height),
+        )
+        player_gap = remaining_space / 2
+        positions = {
+            1: round(content_top),
+            2: round(content_top + row_height + player_gap),
+        }
+        return positions, row_height
 
     def _start_match(self):
         self._stop_agent_workers()
@@ -494,8 +531,7 @@ class GameScreen:
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button in (4, 5):
             wheel_direction = 1 if event.button == 4 else -1
             wheel_position = event.pos
-        if wheel_direction:
-            self._scroll_statistics(wheel_direction, wheel_position)
+        if wheel_direction and self._scroll_statistics(wheel_direction, wheel_position):
             return
 
         if self.details_open:
@@ -876,15 +912,12 @@ class GameScreen:
             self._draw_score_summary(panel.x + panel.width * 0.045,
                                      score_y + round(panel.height * 0.065),
                                      max_width=round(panel.width * 0.90))
-            content_top = panel.y + panel.height * 0.31
-        else:
-            content_top = panel.y + panel.height * 0.15
 
-        row_height = panel.height * (0.245 if self.simulation else 0.29)
+        player_positions, _ = self._get_player_detail_positions()
         for player in (1, 2):
             spec = self.agent_specs[player]
             color = p["p1"] if player == 1 else p["p2"]
-            y = round(content_top + (player - 1) * row_height)
+            y = player_positions[player]
             dot_radius = max(3, round(m["small"] * 0.38))
             pygame.draw.circle(self.surface, color,
                                (round(panel.x + panel.width * 0.06), y + m["body"]), dot_radius)
@@ -921,15 +954,18 @@ class GameScreen:
                       m["small"], p["text"], max_width=max_width)
 
     def _get_stat_items(self, spec, stats):
-        """Return every advertised metric plus any additional agent metrics."""
+        """Return all metrics except the obsolete presentation-only strategy."""
         last_stats = stats.get("last_stats", {})
-        keys = list(dict.fromkeys(["time_decide"] + list(spec.statistics)))
+        keys = list(dict.fromkeys(
+            ["time_decide"]
+            + [key for key in spec.statistics if key != "strategy"]
+        ))
 
-        # The metadata list is useful for ordering, but it should not become a
-        # second limit.  Include new values returned by get_stats() even when
-        # an agent author has not yet added them to AgentSpec.statistics.
+        # AgentSpec.statistics controls ordering, not visibility or capacity.
+        # Pick up new values returned by get_stats() automatically, but never
+        # expose the old strategy label even if stale data still contains it.
         for key in last_stats:
-            if key not in keys:
+            if key != "strategy" and key not in keys:
                 keys.append(key)
 
         items = []
@@ -946,7 +982,7 @@ class GameScreen:
         return max(12, round(self.metrics["tiny"] * 1.65))
 
     def _scroll_statistics(self, direction, position):
-        """Scroll the statistics area under the mouse, without a row limit."""
+        """Scroll only when the pointer is over a list that actually overflows."""
         if self.details_open:
             viewports = self.details_stat_viewports
             offsets = self.details_stat_scroll_offsets
@@ -958,30 +994,55 @@ class GameScreen:
         for player, viewport in viewports.items():
             if not viewport.collidepoint(position):
                 continue
+
             spec = self.agent_specs[player]
             stats = self.agent_stats[player]
             content_height = len(self._get_stat_items(spec, stats)) * line_height
             max_offset = max(0, content_height - viewport.height)
+            if max_offset == 0:
+                # No overflow: reset stale scroll state and let the event pass.
+                offsets[player] = 0
+                return False
+
             offsets[player] = max(
                 0,
                 min(max_offset, offsets[player] - direction * line_height * 3),
             )
-            return
+            return True
+
+        return False
 
     def _draw_stat_lines(self, spec, stats, player, viewport, offsets):
-        """Draw a scrollable metric list, clipping it to its allocated area."""
+        """Draw normally when all metrics fit; clip and scroll only on overflow."""
         p = self.palette
         line_height = self._stat_line_height()
         items = self._get_stat_items(spec, stats)
-        offset = offsets[player]
         content_height = len(items) * line_height
         max_offset = max(0, content_height - viewport.height)
-        offset = max(0, min(offset, max_offset))
+
+        if max_offset == 0:
+            # There is enough room for every row. Do not create a scrollable
+            # surface region, show a scrollbar, or preserve an old scroll offset.
+            offsets[player] = 0
+            for index, (key, value) in enumerate(items):
+                row_y = viewport.y + index * line_height
+                draw_text(
+                    self.surface,
+                    self.fonts,
+                    f"{key}: {value}",
+                    (viewport.x, row_y),
+                    self.metrics["tiny"],
+                    p["muted"],
+                    max_width=viewport.width,
+                )
+            return
+
+        offset = max(0, min(offsets[player], max_offset))
         offsets[player] = offset
 
         old_clip = self.surface.get_clip()
         self.surface.set_clip(viewport)
-        text_width = viewport.width - (7 if max_offset else 0)
+        text_width = viewport.width - 7
         first_visible = max(0, offset // line_height)
         last_visible = min(
             len(items),
@@ -1001,19 +1062,34 @@ class GameScreen:
             )
         self.surface.set_clip(old_clip)
 
-        # A small scrollbar makes additional off-screen metrics discoverable.
-        if max_offset > 0:
-            track = pygame.Rect(viewport.right - 4, viewport.y, 3, viewport.height)
-            pygame.draw.rect(self.surface, p["border"], track, border_radius=2)
-            thumb_height = max(
-                12,
-                round(viewport.height * viewport.height / content_height),
-            )
-            thumb_height = min(viewport.height, thumb_height)
-            thumb_travel = viewport.height - thumb_height
-            thumb_y = viewport.y + round(thumb_travel * offset / max_offset)
-            thumb = pygame.Rect(track.x, thumb_y, track.width, thumb_height)
-            pygame.draw.rect(self.surface, p["accent"], thumb, border_radius=2)
+        # Only overflowing lists display a scrollbar.
+        track = pygame.Rect(viewport.right - 4, viewport.y, 3, viewport.height)
+        pygame.draw.rect(self.surface, p["border"], track, border_radius=2)
+        thumb_height = max(
+            12,
+            round(viewport.height * viewport.height / content_height),
+        )
+        thumb_height = min(viewport.height, thumb_height)
+        thumb_travel = viewport.height - thumb_height
+        thumb_y = viewport.y + round(thumb_travel * offset / max_offset)
+        thumb = pygame.Rect(track.x, thumb_y, track.width, thumb_height)
+        pygame.draw.rect(self.surface, p["accent"], thumb, border_radius=2)
+
+    def _has_scrollable_statistics(self):
+        """Return whether any currently visible metric list needs scrolling."""
+        if self.details_open:
+            viewports = self.details_stat_viewports
+        else:
+            viewports = self.stat_viewports
+
+        line_height = self._stat_line_height()
+        for player, viewport in viewports.items():
+            spec = self.agent_specs[player]
+            stats = self.agent_stats[player]
+            content_height = len(self._get_stat_items(spec, stats)) * line_height
+            if content_height > viewport.height:
+                return True
+        return False
 
     def _draw_details_modal(self):
         p = self.palette
@@ -1103,7 +1179,11 @@ class GameScreen:
                           f"Player {player}: {score['wins']} wins, {score['losses']} losses, {score['ties']} ties",
                           (panel.x + pad_x, round(y)), m["tiny"], p["text"])
                 y += panel.height * 0.04
-        draw_text(self.surface, self.fonts,
-                  "Scroll over a statistics list to see more. Press ESC or click outside to close.",
+        hint = (
+            "Scroll over a statistics list to see more. Press ESC or click outside to close."
+            if self._has_scrollable_statistics()
+            else "Press ESC or click outside to close."
+        )
+        draw_text(self.surface, self.fonts, hint,
                   (panel.x + pad_x, panel.y + round(panel.height * 0.94)),
                   m["tiny"], p["muted"])
