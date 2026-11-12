@@ -1,5 +1,5 @@
 from random import choice
-import random
+from math import log2, tanh
 
 from core.agent_registry import AgentSpec, ParameterSpec
 from core.bitboard_manager import BitBoardManager
@@ -25,36 +25,42 @@ class MinimaxUnprunedAgent:
         MAX_DEPTH: int,
         MAX_CANDIDATES: int,
         WIN_SCORE: float,
-        TIME_LIMIT: float,
     ) -> None:
         self.MAX_DEPTH = MAX_DEPTH
         self.MAX_CANDIDATES = MAX_CANDIDATES
         self.WIN_SCORE = WIN_SCORE
-        self.TIME_LIMIT = TIME_LIMIT
         self.bitboard_manager = None
         self.stats = {
             "nodes_evaluated": 0,
+            "reused_nodes": 0,
         }
 
-    def score_patterns(self, board_bit: int, player_bit: int, win_length: int):
-        score = 0
-        for length in range(win_length - 1, 1, -1):
-            count_open = self.bitboard_manager.get_extendable_info(
-                board_bit,
-                player_bit,
-                length,
-                return_count=True,
+    def compute_score(
+        self, 
+        board_bit: int, 
+        player_bit: int, 
+        win_length: int
+    ) -> float:
+        score = 0.0
+        
+        for length in range(2, win_length):
+            count_both_open, count_one_open, _, _ = (
+                self.bitboard_manager.get_extendable_info(
+                    board_bit,
+                    player_bit,
+                    length
+                )
             )
-            count_one_block = self.bitboard_manager.get_extendable_info(
-                board_bit,
-                player_bit,
-                length,
-                return_count=True,
-                require_one_blocked_end=True,
+            
+            pattern_weight = 4.0 ** (length - 2)
+        
+            both_open_score = log2(1 + count_both_open)
+            one_open_score = log2(1 + count_one_open)
+        
+            score += pattern_weight * (
+                both_open_score
+                + 0.5 * one_open_score
             )
-            w_open = self.WIN_SCORE // (10 ** (win_length - length))
-            w_one_block = self.WIN_SCORE // (10 ** (win_length - length + 1))
-            score += w_open * count_open + w_one_block * count_one_block
         return score
 
     def evaluate(
@@ -62,28 +68,49 @@ class MinimaxUnprunedAgent:
         board_bit: int,
         player_bit: int,
         win_length: int,
+        depth: int | None = None
     ) -> float:
+        
         opponent_bit = self.bitboard_manager.get_opponent_bit(
             board_bit,
             player_bit,
         )
+        
+        max_score = self.WIN_SCORE - (0 if depth is None else depth)
+        
         if self.bitboard_manager.is_win(player_bit, win_length):
-            return self.WIN_SCORE
+            return max_score
         if self.bitboard_manager.is_win(opponent_bit, win_length):
-            return -self.WIN_SCORE
-        return (
-            self.score_patterns(board_bit, player_bit, win_length)
-            - self.score_patterns(board_bit, opponent_bit, win_length)
+            return -max_score
+        
+        player_score = self.compute_score(
+            board_bit, 
+            player_bit, 
+            win_length
         )
+        opponent_score = self.compute_score(
+            board_bit, 
+            opponent_bit, 
+            win_length
+        )
+        score_diff = player_score - opponent_score
+        
+        max_pattern_weight = 4.0 ** (win_length - 3)
+        
+        scale = max(0.5, 0.5 * max_pattern_weight)
+        
+        normalized_score = tanh(score_diff / scale)
+        
+        return max_score * 0.95 * normalized_score
 
     def minimax(
         self,
         board_bit: int,
         player_bit: int,
         win_length: int,
-        depth: int,
-        alpha: float,
-        beta: float,
+        depth: int = 0,
+        alpha: float = -float("inf"),
+        beta: float = float("inf"),
         maximizing: bool = True,
         is_agent_turn: bool = True,
     ) -> float:
@@ -93,6 +120,7 @@ class MinimaxUnprunedAgent:
             player_bit,
         )
         if node is not None:
+            self.stats["reused_nodes"] += 1
             if node.flag == "terminal":
                 return node.score
             if node.flag == "upper_bound":
@@ -100,13 +128,18 @@ class MinimaxUnprunedAgent:
             elif node.flag == "lower_bound":
                 alpha = max(alpha, node.score)
 
-        if depth == 0 or self.bitboard_manager.is_terminal(
+        if depth >= self.MAX_DEPTH or self.bitboard_manager.is_terminal(
             board_bit,
             player_bit,
             win_length,
         ):
             flag = "terminal"
-            score = self.evaluate(board_bit, player_bit, win_length)
+            score = self.evaluate(
+                board_bit, 
+                player_bit, 
+                win_length,
+                depth,
+            )
             node = MinimaxNode(score, flag)
             self.bitboard_manager.set_element_to_table(
                 board_bit,
@@ -142,7 +175,7 @@ class MinimaxUnprunedAgent:
                 new_board_bit,
                 new_player_bit,
                 win_length,
-                depth - 1,
+                depth + 1,
                 alpha,
                 beta,
                 not maximizing,
@@ -159,7 +192,6 @@ class MinimaxUnprunedAgent:
                     best_score = score
                     best_move = move
                 beta = min(beta, best_score)
-
 
         flag = "lower_bound" if maximizing else "upper_bound"
         node = MinimaxNode(best_score, flag, untried_moves, best_move)
@@ -185,14 +217,12 @@ class MinimaxUnprunedAgent:
         self.bitboard_manager.board_mask = board_mask
 
         self.stats["nodes_evaluated"] = 0
+        self.stats["reused_nodes"] = 0
 
         self.minimax(
             board_bit,
             player_bit,
             win_length,
-            self.MAX_DEPTH,
-            -float("inf"),
-            float("inf"),
         )
         return self.bitboard_manager.get_element_from_table(
             board_bit,
@@ -236,15 +266,7 @@ def register_agent(registry) -> None:
                     1_000_000.0,
                     1,
                 ),
-                ParameterSpec(
-                    "TIME_LIMIT",
-                    "Time limit (seconds)",
-                    float,
-                    5.0,
-                    0.01,
-                    3600,
-                ),
             ],
-            statistics=["time_decide", "nodes_evaluated"],
+            statistics=["time_decide", "nodes_evaluated", "reused_nodes"],
         )
     )

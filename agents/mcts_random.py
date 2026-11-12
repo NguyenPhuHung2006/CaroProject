@@ -6,56 +6,57 @@ from core.agent_registry import AgentSpec, ParameterSpec
 from core.bitboard_manager import BitBoardManager
 import math
 
-
-class MCTSNode:
-    def __init__(self, untried_moves: list[tuple[int, int]]):
+class MCTSEdge:
+    def __init__(self, move: tuple[int, int], child):
+        self.move = move
+        self.child = child
         self.n_visits = 0
         self.total_reward = 0
-        self.candidates = []
-        self.untried_moves = untried_moves
-
+        
     def compute_uct(self, C: float, n_prev_visits: int):
         exploitation = self.total_reward / self.n_visits
         exploration = C * math.sqrt(
             math.log(n_prev_visits) / self.n_visits
         )
-
         return exploitation + exploration
 
+class MCTSNode:
+    def __init__(self, untried_moves: list[tuple[int, int]]):
+        self.n_visits = 0
+        self.edges = []
+        self.untried_moves = untried_moves
+
     def get_max_uct(self, C: float, eps=1e-5):
-        node = None
+        best_node = None
+        best_edge = None
         best_move = None
         max_uct = -float("inf")
-        count = 0
-        for move, child_node in self.candidates:
-            uct = child_node.compute_uct(C, self.n_visits)
+        for edge in self.edges:
+            uct = edge.compute_uct(C, self.n_visits)
             if uct > max_uct:
                 max_uct = uct
-                node = child_node
-                best_move = move
-                count = 1
+                best_node = edge.child
+                best_edge = edge
+                best_move = edge.move
             elif abs(uct - max_uct) <= eps:
-                count += 1
-                if random.randrange(count) == 0:
-                    node = child_node
-                    best_move = move
+                if random.randrange(2) == 0:
+                    best_node = edge.child
+                    best_edge = edge
+                    best_move = edge.move
 
-        return node, best_move
+        return best_node, best_edge, best_move
 
-    def get_max_visit(self):
+    def get_max_visit_move(self):
         best_move = None
         max_visit = -float("inf")
-        count = 0
-        for move, child_node in self.candidates:
-            if child_node.n_visits > max_visit:
-                best_move = move
-                max_visit = child_node.n_visits
-                count = 1
-            elif child_node.n_visits == max_visit:
-                count += 1
-                if random.randrange(count) == 0:
-                    best_move = move
-                    max_visit = child_node.n_visits
+        for edge in self.edges:
+            if edge.n_visits > max_visit:
+                best_move = edge.move
+                max_visit = edge.n_visits
+            elif edge.n_visits == max_visit:
+                if random.randrange(2) == 0:
+                    best_move = edge.move
+                    max_visit = edge.n_visits
 
         return best_move
 
@@ -67,109 +68,79 @@ class MCTSRandomAgent:
         C: float,
         TIME_LIMIT: float,
         WIN_SCORE: float,
-        DRAW_SCORE: float,
-        LOSS_SCORE,
     ) -> None:
         self.NUM_SIMULATIONS = NUM_SIMULATIONS
         self.C = C
         self.TIME_LIMIT = TIME_LIMIT
         self.WIN_SCORE = WIN_SCORE
-        self.DRAW_SCORE = DRAW_SCORE
-        self.LOSS_SCORE = LOSS_SCORE
-        self.REWARD_MAP = {
-            "win": WIN_SCORE,
-            "loss": LOSS_SCORE,
-            "draw": DRAW_SCORE,
-        }
-        self.REVERT_MAP = {
-            "win": "loss",
-            "loss": "win",
-            "draw": "draw",
-        }
+        self.LOSS_SCORE = -WIN_SCORE
+        self.DRAW_SCORE = 0
         self.bitboard_manager = None
         self.root = None
-        self.stats = {"simulations": 0}
+        self.stats = {"simulations": 0, "reused_nodes": 0, "nodes_evaluated": 0}
         
-    def select_rollout_move(
+    def get_rollout_move(
         self,
         board_bit: int,
         player_bit: int,
         win_length: int,
-        candidate_moves: list[tuple[int, int]]
-    ) -> tuple[int, int] | None:
-        
-        while candidate_moves:
-            random_index = random.randrange(len(candidate_moves))
-            move = candidate_moves[random_index]
-            candidate_moves[random_index], candidate_moves[-1] = (
-                candidate_moves[-1], candidate_moves[random_index]
-            )
-            candidate_moves.pop()
-            if self.bitboard_manager.can_play(board_bit, move):
-                return move
-        return None
-
+        candidate_moves_bit: int
+    ) -> tuple[int, int]:
+        return self.bitboard_manager.get_random_move_from_bit(candidate_moves_bit)
+    
     def roll_out(
         self,
         board_bit: int,
         player_bit: int,
         win_length: int,
         is_agent_turn: bool,
-    ) -> str:
+    ) -> float:
         is_created_by_agent = not is_agent_turn
-        turn = is_agent_turn
-        candidate_moves = self.bitboard_manager.get_candidate_moves(board_bit)
+        agent_turn = is_agent_turn
+        candidate_moves_bit = self.bitboard_manager.get_candidate_moves_bit(board_bit)
 
-        while candidate_moves and not self.bitboard_manager.is_draw(
+        while candidate_moves_bit and not self.bitboard_manager.is_draw(
             board_bit,
             player_bit,
-            win_length,
+            win_length
         ):
+            if candidate_moves_bit == 0:
+                break
             move = None
-            if turn == is_agent_turn:
-                move = self.select_rollout_move(
-                    board_bit,
-                    player_bit,
-                    win_length,
-                    candidate_moves
-                )
-            else:
-                opponent_bit = self.bitboard_manager.get_opponent_bit(
-                    board_bit,
-                    player_bit
-                )
-                move = self.select_rollout_move(
-                    board_bit,
-                    opponent_bit,
-                    win_length,
-                    candidate_moves
-                )
-
+            opponent_bit = self.bitboard_manager.get_opponent_bit(
+                board_bit,
+                player_bit
+            )
+            current_player_bit = player_bit if agent_turn else opponent_bit
+            move = self.get_rollout_move(
+                board_bit,
+                current_player_bit,
+                win_length,
+                candidate_moves_bit
+            )
+            
             board_bit, player_bit = self.bitboard_manager.play_move(
                 board_bit,
                 player_bit,
                 move,
-                turn
+                agent_turn
             )
             if self.bitboard_manager.is_win(
                 player_bit, 
                 win_length
             ):
-                return "win" if is_created_by_agent else "loss"
+                return self.WIN_SCORE if is_created_by_agent else self.LOSS_SCORE
             if self.bitboard_manager.is_opponent_win(
                 board_bit,
                 player_bit,
                 win_length
             ):
-                return "loss" if is_created_by_agent else "win"
+                return self.LOSS_SCORE if is_created_by_agent else self.WIN_SCORE
 
-            turn = not turn
-            r, c = move
-            mask_bit = self.bitboard_manager.get_mask_bit(r, c)
-            next_moves = self.bitboard_manager.get_candidate_moves(mask_bit)
-            candidate_moves.extend(next_moves)    
-
-        return "draw"
+            agent_turn = not agent_turn
+            candidate_moves_bit = self.bitboard_manager.get_candidate_moves_bit(board_bit)
+            
+        return self.DRAW_SCORE
 
     def simulate(
         self,
@@ -178,9 +149,10 @@ class MCTSRandomAgent:
         player_bit: int,
         win_length: int,
         is_agent_turn: bool = True,
-    ) -> str:
+    ) -> float:
+        self.stats["nodes_evaluated"] += 1
         node.n_visits += 1
-        current_state = None
+        current_score = None
         is_agent_win = self.bitboard_manager.is_win(player_bit, win_length)
         is_opponent_win = self.bitboard_manager.is_opponent_win(
             board_bit,
@@ -188,22 +160,22 @@ class MCTSRandomAgent:
             win_length,
         )
         if is_agent_win or is_opponent_win:
-            current_state = "win"
+            current_score = self.WIN_SCORE
         if self.bitboard_manager.is_draw(board_bit, player_bit, win_length):
-            current_state = "draw"
-        if current_state is None and node.n_visits == 1:
-            current_state = self.roll_out(
+            current_score = self.DRAW_SCORE
+        if current_score is None and node.n_visits == 1:
+            current_score = self.roll_out(
                 board_bit,
                 player_bit,
                 win_length,
                 is_agent_turn,
             )
 
-        if current_state:
-            node.total_reward += self.REWARD_MAP[current_state]
-            return self.REVERT_MAP[current_state]
+        if current_score is not None:
+            return current_score
 
         next_move = None
+        next_edge = None
         child_node = None
         if node.untried_moves:
             random_index = random.randrange(len(node.untried_moves))
@@ -214,7 +186,7 @@ class MCTSRandomAgent:
             )
             node.untried_moves.pop()
         else:
-            child_node, next_move = node.get_max_uct(self.C)
+            child_node, next_edge, next_move = node.get_max_uct(self.C)
 
         next_board_bit, next_player_bit = self.bitboard_manager.play_move(
             board_bit,
@@ -228,26 +200,28 @@ class MCTSRandomAgent:
                 next_player_bit,
             )
             if child_node is None:
-                candidate_moves = self.bitboard_manager.get_candidate_moves(
-                    next_board_bit
-                )
+                candidate_moves = self.bitboard_manager.get_candidate_moves(next_board_bit)
                 child_node = MCTSNode(candidate_moves)
                 self.bitboard_manager.set_element_to_table(
                     next_board_bit,
                     next_player_bit,
                     child_node,
                 )
-            node.candidates.append((next_move, child_node))
+            else:
+                self.stats["reused_nodes"] += 1
+            next_edge = MCTSEdge(next_move, child_node)
+            node.edges.append(next_edge)
 
-        state = self.simulate(
+        score = self.simulate(
             child_node,
             next_board_bit,
             next_player_bit,
             win_length,
             not is_agent_turn,
         )
-        node.total_reward += self.REWARD_MAP[state]
-        return self.REVERT_MAP[state]
+        next_edge.total_reward += score
+        next_edge.n_visits += 1
+        return -score
 
     def choose_move(
         self,
@@ -282,6 +256,8 @@ class MCTSRandomAgent:
                 self.root = MCTSNode(candidate_moves)
                 self.root.n_visits = 1
 
+        self.stats["reused_nodes"] = 0
+        self.stats["nodes_evaluated"] = 0
         start_time = time.perf_counter()
         simulations = 0
         while (
@@ -291,7 +267,8 @@ class MCTSRandomAgent:
             self.simulate(self.root, board_bit, player_bit, win_length)
             simulations += 1
 
-        best_move = self.root.get_max_visit()
+        self.stats["simulations"] = simulations
+        best_move = self.root.get_max_visit_move()
         return best_move
 
     def get_stats(self) -> dict[str, object]:
@@ -339,23 +316,7 @@ def register_agent(registry) -> None:
                     0,
                     1,
                 ),
-                ParameterSpec(
-                    "DRAW_SCORE",
-                    "Draw score",
-                    float,
-                    0.5,
-                    0,
-                    1,
-                ),
-                ParameterSpec(
-                    "LOSS_SCORE",
-                    "Loss score",
-                    float,
-                    0,
-                    0,
-                    1,
-                ),
             ],
-            statistics=["time_decide", "simulations"],
+            statistics=["time_decide", "simulations", "reused_nodes", "nodes_evaluated"],
         )
     )
