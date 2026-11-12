@@ -9,8 +9,7 @@ class RandomAgent:
     def __init__(self, seed: int) -> None:
         self.rng = random.Random(seed)
         self.bitboard_manager = None
-        self.moves = []
-        self.stats = {"simulations": 0, "strategy": "Random"}
+        self.stats = {"strategy": "Random"}
 
     def choose_move(
         self,
@@ -25,19 +24,30 @@ class RandomAgent:
         
         board_bit, player_bit, board_mask = self.bitboard_manager.convert_bitboard(board, player)
         self.bitboard_manager.board_mask = board_mask
-        new_moves = self.bitboard_manager.get_candidate_moves(board_bit)
-        self.moves.extend(new_moves)
         
-        next_move = None
-        while True:
-            random_index = random.randrange(len(self.moves))
-            next_move = self.moves[random_index]
-            if self.bitboard_manager.can_play(board_bit, next_move):
-                break
-            self.moves[random_index], self.moves[-1] = self.moves[-1], self.moves[random_index]
-            self.moves.pop()
-            
-        return next_move
+        candidate_moves_bit = self.bitboard_manager.get_candidate_moves_bit(board_bit)
+        winning_moves_bit = self.bitboard_manager.get_winning_moves_bit(
+            player_bit,
+            candidate_moves_bit,
+            win_length
+        )
+        if winning_moves_bit > 0:
+            return self.bitboard_manager.get_random_move_from_bit(winning_moves_bit, self.rng)
+        
+        opponent_bit = self.bitboard_manager.get_opponent_bit(
+            board_bit,
+            player_bit
+        )
+        
+        blocking_moves_bit = self.bitboard_manager.get_winning_moves_bit(
+            opponent_bit,
+            candidate_moves_bit,
+            win_length
+        )
+        if blocking_moves_bit > 0:
+            return self.bitboard_manager.get_random_move_from_bit(blocking_moves_bit)
+        
+        return self.bitboard_manager.get_random_move_from_bit(candidate_moves_bit)
         
 
     def get_stats(self) -> dict[str, object]:
@@ -61,6 +71,6 @@ def register_agent(registry) -> None:
                     2**32 - 1,
                 ),
             ],
-            statistics=["time_decide", "simulations"],
+            statistics=["time_decide"],
         )
     )

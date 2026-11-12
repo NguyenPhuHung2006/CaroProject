@@ -130,7 +130,7 @@ class BitBoardManager:
         radius: int = 1,
     ) -> int:
         if radius < 1:
-            return []
+            return 0
 
         if board_bit == 0:
             r, c = self.n_rows // 2, self.n_cols // 2
@@ -181,8 +181,13 @@ class BitBoardManager:
         candidate_moves = self.get_moves_from_bit(candidate_bit, max_candidates, shuffle)
         return candidate_moves
 
-    def get_random_move_from_bit(self, bit: int) -> tuple[int, int]:
-        index = random.randrange(bit.bit_count())
+    def get_random_move_from_bit(
+        self, 
+        bit: int,
+        rng: random.Random = random
+    ) -> tuple[int, int]:
+        
+        index = rng.randrange(bit.bit_count())
         mask_bit = bit
         
         while index > 0:
