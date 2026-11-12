@@ -1,6 +1,5 @@
 from random import choice
-import random
-from math import log1p
+from math import log2, tanh
 
 from core.agent_registry import AgentSpec, ParameterSpec
 from core.bitboard_manager import BitBoardManager
@@ -39,15 +38,6 @@ class MinimaxAgent:
             "reused_nodes": 0,
             "strategy": "Minimax",
         }
-        
-    def clip(
-        self,
-        score: float,
-        max_score: float
-    ) -> float:
-        if max_score <= 0:
-            raise ValueError(f"max score has to be larger than 0, but got {max_score}")
-        return max(-max_score, min(max_score, score))
 
     def compute_score(
         self, 
@@ -55,18 +45,25 @@ class MinimaxAgent:
         player_bit: int, 
         win_length: int
     ) -> float:
-        score = 0
+        score = 0.0
+        
         for length in range(2, win_length):
-            count_both_open, count_one_open, _, _ = self.bitboard_manager.get_extendable_info(
-                board_bit,
-                player_bit,
-                length,
+            count_both_open, count_one_open, _, _ = (
+                self.bitboard_manager.get_extendable_info(
+                    board_bit,
+                    player_bit,
+                    length
+                )
             )
-            w_open = 10**length
-            w_one_block = w_open // 10
-            score += (
-                w_open * log1p(count_both_open)
-                + w_one_block * log1p(count_one_open)
+            
+            pattern_weight = 4.0 ** (length - 2)
+        
+            both_open_score = log2(1 + count_both_open)
+            one_open_score = log2(1 + count_one_open)
+        
+            score += pattern_weight * (
+                both_open_score
+                + 0.5 * one_open_score
             )
         return score
 
@@ -100,8 +97,15 @@ class MinimaxAgent:
             opponent_bit, 
             win_length
         )
-        score = player_score - opponent_score
-        return self.clip(score, max_score)
+        score_diff = player_score - opponent_score
+        
+        max_pattern_weight = 4.0 ** (win_length - 3)
+        
+        scale = max(0.5, 0.5 * max_pattern_weight)
+        
+        normalized_score = tanh(score_diff / scale)
+        
+        return max_score * 0.95 * normalized_score
 
     def minimax(
         self,

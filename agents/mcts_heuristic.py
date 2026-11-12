@@ -80,7 +80,7 @@ class MCTSHeuristicAgent:
         self.MAX_ROLLOUT_LENGTH = MAX_ROLLOUT_LENGTH
         self.bitboard_manager = None
         self.root = None
-        self.stats = {"simulations": 0, "reused_nodes": 0, "strategy": "MCTS"}
+        self.stats = {"simulations": 0, "reused_nodes": 0, "nodes_evaluated": 0, "strategy": "MCTS"}
         
     def compute_score(
         self,
@@ -88,18 +88,26 @@ class MCTSHeuristicAgent:
         player_bit: int,
         win_length: int
     ) -> float:
-        score = 0
+        
+        score = 0.0
+
         for length in range(2, win_length):
-            count_both_open, count_one_open, _, _ = self.bitboard_manager.get_extendable_info(
-                board_bit,
-                player_bit,
-                length
+            count_both_open, count_one_open, _, _ = (
+                self.bitboard_manager.get_extendable_info(
+                    board_bit,
+                    player_bit,
+                    length
+                )
             )
-            w_open = length
-            w_one_block = length - 0.5
-            score += (
-                w_open * log2(1 + count_both_open)
-                + w_one_block * log2(1 + count_one_open)
+
+            pattern_weight = 4.0 ** (length - 2)
+
+            both_open_score = log2(1 + count_both_open)
+            one_open_score = log2(1 + count_one_open)
+
+            score += pattern_weight * (
+                both_open_score
+                + 0.5 * one_open_score
             )
         return score
 
@@ -113,21 +121,27 @@ class MCTSHeuristicAgent:
             board_bit,
             player_bit
         )
-        max_score = win_length
+        
         player_score = self.compute_score(
-            board_bit, 
-            player_bit, 
+            board_bit,
+            player_bit,
             win_length
         )
         opponent_score = self.compute_score(
-            board_bit, 
-            opponent_bit, 
+            board_bit,
+            opponent_bit,
             win_length
         )
-        score = player_score - opponent_score
-        score = self.clip(score, max_score)
-        score /= max_score
-        return score
+
+        score_diff = player_score - opponent_score
+
+        max_pattern_weight = 4.0 ** (win_length - 3)
+
+        scale = max(0.5, 0.5 * max_pattern_weight)
+
+        normalized_score = math.tanh(score_diff / scale)
+
+        return self.WIN_SCORE * 0.95 * normalized_score
         
     def get_rollout_move(
         self,
@@ -187,15 +201,6 @@ class MCTSHeuristicAgent:
                 return self.bitboard_manager.get_random_move_from_bit(one_open_bit)
         
         return self.bitboard_manager.get_random_move_from_bit(candidate_moves_bit)
-    
-    def clip(
-        self,
-        score: float,
-        max_score: float
-    ) -> float:
-        if max_score <= 0:
-            raise ValueError(f"max score has to be larger than 0, but got {max_score}")
-        return max(-max_score, min(max_score, score))
     
     def roll_out(
         self,
@@ -267,6 +272,7 @@ class MCTSHeuristicAgent:
         win_length: int,
         is_agent_turn: bool = True,
     ) -> float:
+        self.stats["nodes_evaluated"] += 1
         node.n_visits += 1
         current_score = None
         is_agent_win = self.bitboard_manager.is_win(player_bit, win_length)
@@ -373,6 +379,7 @@ class MCTSHeuristicAgent:
                 self.root.n_visits = 1
 
         self.stats["reused_nodes"] = 0
+        self.stats["nodes_evaluated"] = 0
         start_time = time.perf_counter()
         simulations = 0
         while (
@@ -440,6 +447,6 @@ def register_agent(registry) -> None:
                     1,
                 ),
             ],
-            statistics=["time_decide", "simulations", "reused_nodes"],
+            statistics=["time_decide", "simulations", "reused_nodes", "nodes_evaluated"],
         )
     )
