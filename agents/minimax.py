@@ -36,6 +36,7 @@ class MinimaxAgent:
         self.stats = {
             "nodes_evaluated": 0,
             "cutoffs": 0,
+            "reused_nodes": 0,
             "strategy": "Minimax",
         }
         
@@ -119,6 +120,7 @@ class MinimaxAgent:
             player_bit,
         )
         if node is not None:
+            self.stats["reused_nodes"] += 1
             if node.flag == "terminal":
                 return node.score
             if node.flag == "upper_bound":
@@ -223,6 +225,7 @@ class MinimaxAgent:
 
         self.stats["nodes_evaluated"] = 0
         self.stats["cutoffs"] = 0
+        self.stats["reused_nodes"] = 0
 
         self.minimax(
             board_bit,
@@ -280,6 +283,6 @@ def register_agent(registry) -> None:
                     3600,
                 ),
             ],
-            statistics=["time_decide", "nodes_evaluated", "cutoffs"],
+            statistics=["time_decide", "nodes_evaluated", "cutoffs", "reused_nodes"],
         )
     )

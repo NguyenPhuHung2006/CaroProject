@@ -80,7 +80,7 @@ class MCTSHeuristicAgent:
         self.MAX_ROLLOUT_LENGTH = MAX_ROLLOUT_LENGTH
         self.bitboard_manager = None
         self.root = None
-        self.stats = {"simulations": 0, "strategy": "MCTS"}
+        self.stats = {"simulations": 0, "reused_nodes": 0, "strategy": "MCTS"}
         
     def compute_score(
         self,
@@ -316,6 +316,8 @@ class MCTSHeuristicAgent:
                     next_player_bit,
                     child_node,
                 )
+            else:
+                self.stats["reused_nodes"] += 1
             next_edge = MCTSEdge(next_move, child_node)
             node.edges.append(next_edge)
 
@@ -363,6 +365,7 @@ class MCTSHeuristicAgent:
                 self.root = MCTSNode(candidate_moves)
                 self.root.n_visits = 1
 
+        self.stats["reused_nodes"] = 0
         start_time = time.perf_counter()
         simulations = 0
         while (
@@ -430,6 +433,6 @@ def register_agent(registry) -> None:
                     1,
                 ),
             ],
-            statistics=["time_decide", "simulations"],
+            statistics=["time_decide", "simulations", "reused_nodes"],
         )
     )
