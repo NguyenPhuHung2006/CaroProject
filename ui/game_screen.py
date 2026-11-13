@@ -3,6 +3,7 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import datetime
 import multiprocessing
+import threading
 import time
 
 import pygame
@@ -10,6 +11,7 @@ import pygame
 from core.agent_registry import AgentRegistry
 from core.exporter import save_game, save_simulation
 from core.game_state import GameState
+from core.simulation import get_agent_assignment
 from ui.widgets import Button, draw_panel, draw_text, relative_rect, ui_metrics
 
 
@@ -66,9 +68,7 @@ class GameScreen:
             "automatic",
             config.get("auto_start_next_match", config.get("auto_bot_moves", True)),
         ))
-        # Move history is optional for simulation reports. Keep it enabled by
-        # default for backward compatibility with older setup configurations.
-        self.store_detailed_log = bool(config.get("store_detailed_log", True))
+        self.alternate_agents = bool(config.get("alternate_agents", False)) and self.simulation
         self.awaiting_next_match = False
         self.waiting_for_bot_step = False
         self.completed_games = 0
@@ -105,16 +105,31 @@ class GameScreen:
         self.process_context = multiprocessing.get_context()
         self._closed = False
 
-        self.agent_specs = {
-            player: registry.get(config["players"][player]["agent_key"])
-            for player in (1, 2)
+        # Keep the originally selected agents as stable identities (Agent 1/2).
+        # During alternate-agent simulations their seat assignment changes, but
+        # each match record and aggregate score remain associated with identity.
+        self.base_agent_configs = {
+            slot: deepcopy(config["players"][slot]) for slot in (1, 2)
         }
+        self.base_agent_specs = {
+            slot: registry.get(config["players"][slot]["agent_key"])
+            for slot in (1, 2)
+        }
+        self.alternate_agents = self.alternate_agents and all(
+            not self.base_agent_specs[slot].is_human for slot in (1, 2)
+        )
+        self.agent_assignment = {1: 1, 2: 2}
+        self.agent_specs = dict(self.base_agent_specs)
         self.restart_button = Button(text="RESTART", callback=self._restart,
                                      fill=(54, 75, 105), hover=(72, 98, 137))
         self.exit_button = Button(text="EXIT", callback=self._exit,
                                   fill=(75, 83, 99), hover=(100, 110, 128))
-        self.save_button = Button(text="SAVE TXT", callback=self._save,
-                                  fill=self.palette["green"], hover=(58, 170, 132))
+        self.save_button = Button(
+            text="SAVE REPORT" if self.simulation else "SAVE TXT",
+            callback=self._save,
+            fill=self.palette["green"],
+            hover=(58, 170, 132),
+        )
         self.details_button = Button(text="AGENT DETAILS", callback=self._toggle_details,
                                      fill=(38, 54, 77), hover=(49, 69, 98))
         self.layout()
@@ -240,6 +255,14 @@ class GameScreen:
 
     def _start_match(self):
         self._stop_agent_workers()
+        self.agent_assignment = get_agent_assignment(
+            self.match_number,
+            self.alternate_agents,
+        )
+        self.agent_specs = {
+            player: self.base_agent_specs[self.agent_assignment[player]]
+            for player in (1, 2)
+        }
         self.state = GameState(self.config["board_size"], self.config["win_length"])
         try:
             for player in (1, 2):
@@ -247,9 +270,10 @@ class GameScreen:
                 if spec.is_human:
                     continue
 
+                agent_config = self.base_agent_configs[self.agent_assignment[player]]
                 agent = self.registry.create(
-                    self.config["players"][player]["agent_key"],
-                    self.config["players"][player]["parameters"],
+                    agent_config["agent_key"],
+                    agent_config["parameters"],
                 )
                 parent_connection, child_connection = self.process_context.Pipe(duplex=True)
                 process = self.process_context.Process(
@@ -277,13 +301,14 @@ class GameScreen:
                 "total_time_decide": 0.0,
                 "last_time_decide": None,
                 "last_stats": {},
+                "accumulated_stats": {},
                 "last_move": None,
             }
             for player in (1, 2)
         }
         self.stat_scroll_offsets = {1: 0, 2: 0}
         self.details_stat_scroll_offsets = {1: 0, 2: 0}
-        self.match_started_at = datetime.now().isoformat(timespec="seconds")
+        self.match_started_at = datetime.now().isoformat(timespec="milliseconds")
         self.match_recorded = False
         self.ai_error = None
         self.move_warning = None
@@ -302,27 +327,55 @@ class GameScreen:
             return f"MATCH {self.match_number}/{self.num_games}  |  {spec.name}'s turn"
         return f"Player {player} ({spec.name}) to move"
 
+    def _agent_config_for_player(self, player: int) -> dict:
+        """Return the original configuration assigned to this seat this match."""
+        return self.base_agent_configs[self.agent_assignment[player]]
+
     def _stop_agent_workers(self):
-        """Terminate every search worker, including one stuck inside choose_move()."""
+        """Stop all agent processes without blocking the UI for long periods."""
         processes = list(self.agent_processes.values())
-        for process in processes:
-            if process.is_alive():
-                process.terminate()
+        connections = list(self.agent_connections.values())
 
-        # Terminate all workers before joining any of them, so two active agents
-        # do not make application shutdown wait sequentially for each process.
-        for process in processes:
-            process.join(timeout=0.25)
-        for process in processes:
-            if process.is_alive():
-                process.kill()
-                process.join(timeout=0.25)
+        # Closing the parent pipe prevents an idle worker from waiting for more
+        # requests. A worker currently inside choose_move() is terminated below.
+        for connection in connections:
+            try:
+                connection.close()
+            except (OSError, ValueError):
+                pass
 
-        for connection in self.agent_connections.values():
-            connection.close()
+        # Terminate every worker first, then reap them with short bounded waits.
+        # The previous 250 ms + 250 ms waits per process could add up during a
+        # restart, especially when both bot workers were active.
         for process in processes:
-            if not process.is_alive():
-                process.close()
+            try:
+                if process.is_alive():
+                    process.terminate()
+            except (OSError, ValueError):
+                pass
+
+        for process in processes:
+            try:
+                process.join(timeout=0.05)
+            except (OSError, ValueError):
+                pass
+
+        for process in processes:
+            try:
+                if process.is_alive():
+                    process.kill()
+            except (OSError, ValueError):
+                pass
+
+        for process in processes:
+            try:
+                process.join(timeout=0.05)
+                if not process.is_alive():
+                    process.close()
+            except (OSError, ValueError):
+                # A process that has not finished exiting is already killed;
+                # do not hold up the UI waiting for its OS-level cleanup.
+                pass
 
         self.agent_processes.clear()
         self.agent_connections.clear()
@@ -335,22 +388,28 @@ class GameScreen:
             self._stop_agent_workers()
 
     def handle_application_exit(self):
-        """Called when the window is closed with the window-manager control."""
+        """Save an interrupted simulation without delaying window closure."""
         if self.simulation and not self.simulation_finalized:
-            self._save_simulation_snapshot("interrupted (window closed)", include_current=True)
             self.simulation_finalized = True
+            self._save_simulation_snapshot(
+                "interrupted (window closed)", include_current=True, background=True
+            )
 
     def _restart(self):
         if self.simulation and not self.simulation_finalized:
-            self._save_simulation_snapshot("interrupted (returned to setup)", include_current=True)
             self.simulation_finalized = True
+            self._save_simulation_snapshot(
+                "interrupted (returned to setup)", include_current=True, background=True
+            )
         self.close()
         self.on_restart()
 
     def _exit(self):
         if self.simulation and not self.simulation_finalized:
-            self._save_simulation_snapshot("interrupted (user exited)", include_current=True)
             self.simulation_finalized = True
+            self._save_simulation_snapshot(
+                "interrupted (user exited)", include_current=True, background=True
+            )
         self.close()
         self.on_exit()
 
@@ -373,7 +432,7 @@ class GameScreen:
     def _build_game_report(self):
         players = {}
         for player in (1, 2):
-            configured = self.config["players"][player]
+            configured = self._agent_config_for_player(player)
             players[str(player)] = {
                 "agent_name": self.agent_specs[player].name,
                 "parameters": configured["parameters"],
@@ -390,9 +449,8 @@ class GameScreen:
             "win_length": self.state.win_length,
             "players": players,
             "result": result,
-            "history": deepcopy(self.state.history) if self.store_detailed_log else [],
+            "history": deepcopy(self.state.history),
             "move_count": len(self.state.history),
-            "store_detailed_log": self.store_detailed_log,
             "board": deepcopy(self.state.board),
             "winning_line": deepcopy(self.state.winning_line),
         }
@@ -409,26 +467,28 @@ class GameScreen:
             result = "Unfinished"
         players = {}
         for player in (1, 2):
-            configured = self.config["players"][player]
+            configured = self._agent_config_for_player(player)
             players[str(player)] = {
+                "agent_slot": self.agent_assignment[player],
+                "agent_key": configured["agent_key"],
                 "agent_name": self.agent_specs[player].name,
                 "parameters": deepcopy(configured["parameters"]),
                 "statistics": deepcopy(self.agent_stats[player]),
             }
         return {
             "match_number": self.match_number,
+            "starting_player": 1,
+            "winner_player": winner if winner in (1, 2) else winner,
+            "winner_agent_slot": self.agent_assignment[winner] if winner in (1, 2) else ("draw" if winner == 0 else None),
             "status": status,
             "result": result,
             "winner": "Draw" if winner == 0 else (f"Player {winner}" if winner in (1, 2) else "None"),
             "started_at": self.match_started_at,
-            "finished_at": datetime.now().isoformat(timespec="seconds") if status == "completed" else "N/A",
+            "finished_at": datetime.now().isoformat(timespec="milliseconds"),
             "board_size": self.state.board_size,
             "win_length": self.state.win_length,
             "players": players,
-            # Don't retain per-move details in completed simulation records if
-            # the user disabled detailed logging. GameState still keeps its
-            # live history for gameplay and highlighting the latest move.
-            "history": deepcopy(self.state.history) if self.store_detailed_log else [],
+            "history": deepcopy(self.state.history),
             "move_count": len(self.state.history),
             "board": deepcopy(self.state.board),
             "winning_line": deepcopy(self.state.winning_line),
@@ -441,12 +501,13 @@ class GameScreen:
             return
         winner = self.state.winner
         if winner == 0:
-            for player in ("1", "2"):
-                self.scores[player]["ties"] += 1
+            for agent_slot in ("1", "2"):
+                self.scores[agent_slot]["ties"] += 1
         else:
-            self.scores[str(winner)]["wins"] += 1
-            loser = 2 if winner == 1 else 1
-            self.scores[str(loser)]["losses"] += 1
+            winner_slot = str(self.agent_assignment[winner])
+            loser_slot = "2" if winner_slot == "1" else "1"
+            self.scores[winner_slot]["wins"] += 1
+            self.scores[loser_slot]["losses"] += 1
         self.matches.append(self._build_match_record(status="completed"))
         self.match_recorded = True
         self.completed_games += 1
@@ -477,17 +538,38 @@ class GameScreen:
         self.awaiting_next_match = False
         self.waiting_for_bot_step = False
         self.next_match_at = None
+        self.simulation_finalized = True
         try:
-            path = self._save_simulation_snapshot("completed", include_current=False)
-            self.simulation_saved_path = path
-            self.simulation_finalized = True
-            self.notice = f"Simulation report saved: {path}"
+            self._save_simulation_snapshot(
+                "completed", include_current=False, background=True
+            )
+            self.notice = "Simulation report is being generated in game_logs."
             self.status = f"SIMULATION COMPLETE — {self.completed_games}/{self.num_games} games"
-        except OSError as error:
+        except (OSError, RuntimeError) as error:
             self.status = "Simulation complete, but the report could not be saved."
             self.notice = f"Save failed: {error}"
 
-    def _save_simulation_snapshot(self, status, include_current=True):
+    def _save_simulation_snapshot(self, status, include_current=True, background=False):
+        """Save now, or move snapshot construction and chart rendering off the UI thread."""
+        if background:
+            report_thread = threading.Thread(
+                target=self._save_simulation_snapshot_background,
+                args=(status, include_current),
+                name="caro-simulation-report-writer",
+                daemon=False,
+            )
+            report_thread.start()
+            return None
+        return self._build_and_save_simulation_snapshot(status, include_current)
+
+    def _save_simulation_snapshot_background(self, status, include_current):
+        try:
+            path = self._build_and_save_simulation_snapshot(status, include_current)
+            print(f"Simulation report saved: {path}", flush=True)
+        except Exception as error:
+            print(f"Failed to save simulation report: {error}", flush=True)
+
+    def _build_and_save_simulation_snapshot(self, status, include_current=True):
         match_records = deepcopy(self.matches)
         if include_current and not self.match_recorded and self.state.history:
             match_records.append(
@@ -495,11 +577,12 @@ class GameScreen:
                     status="interrupted", result_override="Unfinished (interrupted)"
                 )
             )
-        players = {}
-        for player in (1, 2):
-            configured = self.config["players"][player]
-            players[str(player)] = {
-                "agent_name": self.agent_specs[player].name,
+        agents = {}
+        for agent_slot in (1, 2):
+            configured = self.base_agent_configs[agent_slot]
+            agents[str(agent_slot)] = {
+                "agent_key": configured["agent_key"],
+                "agent_name": self.base_agent_specs[agent_slot].name,
                 "parameters": deepcopy(configured["parameters"]),
             }
         simulation_data = {
@@ -509,8 +592,10 @@ class GameScreen:
             "board_size": self.config["board_size"],
             "win_length": self.config["win_length"],
             "automatic": self.automatic,
-            "store_detailed_log": self.store_detailed_log,
-            "players": players,
+            "alternate_agents": self.alternate_agents,
+            "agents": agents,
+            # Backward-compatible alias for older report consumers.
+            "players": deepcopy(agents),
             "scores": deepcopy(self.scores),
             "matches": match_records,
         }
@@ -700,6 +785,12 @@ class GameScreen:
         if elapsed is not None:
             summary["total_time_decide"] += elapsed
         summary["last_stats"] = dict(stats)
+        accumulated_stats = summary.setdefault("accumulated_stats", {})
+        for stat_name, stat_value in stats.items():
+            if isinstance(stat_value, (int, float)) and not isinstance(stat_value, bool):
+                accumulated_stats[stat_name] = accumulated_stats.get(stat_name, 0) + stat_value
+            else:
+                accumulated_stats[stat_name] = deepcopy(stat_value)
         summary["last_move"] = (row, col)
 
         if self.state.is_over:
@@ -945,12 +1036,13 @@ class GameScreen:
     def _draw_score_summary(self, x, y, max_width):
         p = self.palette
         m = self.metrics
-        for player in (1, 2):
-            score = self.scores[str(player)]
-            line = (f"P{player}: {score['wins']}W  {score['losses']}L  "
-                    f"{score['ties']}T")
+        for agent_slot in (1, 2):
+            score = self.scores[str(agent_slot)]
+            agent_name = self.base_agent_specs[agent_slot].name
+            line = (f"A{agent_slot} {agent_name}: {score['wins']}W  "
+                    f"{score['losses']}L  {score['ties']}T")
             draw_text(self.surface, self.fonts, line,
-                      (x, y + (player - 1) * round(m["body"] * 1.5)),
+                      (x, y + (agent_slot - 1) * round(m["body"] * 1.5)),
                       m["small"], p["text"], max_width=max_width)
 
     def _get_stat_items(self, spec, stats):
@@ -1109,7 +1201,7 @@ class GameScreen:
         column_width = max(1, (panel.width - 2 * modal_pad - modal_gap) // 2)
         for player in (1, 2):
             spec = self.agent_specs[player]
-            configured = self.config["players"][player]
+            configured = self._agent_config_for_player(player)
             stats = self.agent_stats[player]
             column_x = panel.x + modal_pad + (player - 1) * (column_width + modal_gap)
             card_rect = pygame.Rect(
@@ -1173,10 +1265,12 @@ class GameScreen:
                       f"Simulation: {self.completed_games}/{self.num_games} matches completed",
                       (panel.x + pad_x, round(y)), m["small"], p["accent"], True)
             y += panel.height * 0.055
-            for player in (1, 2):
-                score = self.scores[str(player)]
+            for agent_slot in (1, 2):
+                score = self.scores[str(agent_slot)]
+                agent_name = self.base_agent_specs[agent_slot].name
                 draw_text(self.surface, self.fonts,
-                          f"Player {player}: {score['wins']} wins, {score['losses']} losses, {score['ties']} ties",
+                          f"Agent {agent_slot} ({agent_name}): {score['wins']} wins, "
+                          f"{score['losses']} losses, {score['ties']} ties",
                           (panel.x + pad_x, round(y)), m["tiny"], p["text"])
                 y += panel.height * 0.04
         hint = (

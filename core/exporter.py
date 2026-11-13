@@ -1,37 +1,57 @@
 from __future__ import annotations
 
+import csv
 from datetime import datetime
+import json
 from pathlib import Path
 import re
+import threading
 from typing import Any
 
 
+_CHART_LOCK = threading.Lock()
+
+
 def _numbered_report_path(prefix: str, output_dir: str) -> Path:
-    """Return the next unused ``<prefix>_<number>.txt`` path."""
     folder = Path(output_dir)
     folder.mkdir(parents=True, exist_ok=True)
     pattern = re.compile(rf"^{re.escape(prefix)}_(\d+)\.txt$")
     highest_index = -1
-
     for existing_path in folder.iterdir():
         match = pattern.match(existing_path.name)
         if match and existing_path.is_file():
             highest_index = max(highest_index, int(match.group(1)))
-
-    next_index = highest_index + 1
-    candidate = folder / f"{prefix}_{next_index}.txt"
+    candidate_index = highest_index + 1
+    candidate = folder / f"{prefix}_{candidate_index}.txt"
     while candidate.exists():
-        next_index += 1
-        candidate = folder / f"{prefix}_{next_index}.txt"
+        candidate_index += 1
+        candidate = folder / f"{prefix}_{candidate_index}.txt"
     return candidate
 
 
+def _numbered_simulation_folder(output_dir: str = "game_logs") -> Path:
+    root = Path(output_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    pattern = re.compile(r"^caro_simulation_(\d+)$")
+    highest_index = -1
+    for existing_path in root.iterdir():
+        match = pattern.match(existing_path.name)
+        if match and existing_path.is_dir():
+            highest_index = max(highest_index, int(match.group(1)))
+    next_index = highest_index + 1
+    while True:
+        candidate = root / f"caro_simulation_{next_index}"
+        try:
+            candidate.mkdir()
+            return candidate
+        except FileExistsError:
+            next_index += 1
+
+
 def _format_board_rows(board: list[list[int]], winning_line=None) -> list[str]:
-    """Format a board, optionally hiding pieces outside the winning sequence."""
     symbols = {0: ".", 1: "X", 2: "O"}
     winning_cells = set(winning_line or [])
     rows: list[str] = []
-
     for row_index, row in enumerate(board):
         formatted = []
         for col_index, value in enumerate(row):
@@ -43,23 +63,17 @@ def _format_board_rows(board: list[list[int]], winning_line=None) -> list[str]:
 
 
 def _format_board_comparison(board: list[list[int]], winning_line=None) -> list[str]:
-    """Render the full board and winning pieces only, in aligned columns."""
     winning_line = winning_line or []
     full_rows = _format_board_rows(board)
     winning_rows = _format_board_rows(board, winning_line=winning_line)
-    column_width = max(
-        len("FULL BOARD"), max((len(row) for row in full_rows), default=0)
-    )
+    column_width = max(len("FULL BOARD"), max((len(row) for row in full_rows), default=0))
     gap = "     "
-
     lines = [
         "FULL BOARD".ljust(column_width) + gap + "WINNING PIECES ONLY",
-        "-" * max(column_width, len("FULL BOARD"))
-        + gap + "-" * len("WINNING PIECES ONLY"),
+        "-" * column_width + gap + "-" * len("WINNING PIECES ONLY"),
     ]
     for full_row, winning_row in zip(full_rows, winning_rows):
         lines.append(full_row.ljust(column_width) + gap + winning_row)
-
     if not full_rows:
         lines.append("(No board recorded)")
     elif not winning_line:
@@ -67,8 +81,362 @@ def _format_board_comparison(board: list[list[int]], winning_line=None) -> list[
     return lines
 
 
+def _json_default(value):
+    if isinstance(value, (set, tuple)):
+        return list(value)
+    return repr(value)
+
+
+def _write_csv(path: Path, fieldnames: list[str], rows: list[dict[str, Any]]) -> None:
+    with path.open("w", encoding="utf-8-sig", newline="") as csv_file:
+        writer = csv.DictWriter(csv_file, fieldnames=fieldnames, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _safe_int(value, default=0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_float(value, default=0.0) -> float:
+    try:
+        result = float(value)
+        return result if result == result else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _duration_seconds(started_at: str, finished_at: str) -> float | None:
+    try:
+        start = datetime.fromisoformat(started_at)
+        finish = datetime.fromisoformat(finished_at)
+        return max(0.0, (finish - start).total_seconds())
+    except (TypeError, ValueError):
+        return None
+
+
+def _agent_id_for_seat(match: dict[str, Any], seat: int) -> int:
+    player_data = match.get("players", {}).get(str(seat), {})
+    return _safe_int(player_data.get("agent_slot", seat), seat)
+
+
+def _agent_name_for_id(agents: dict[str, Any], agent_id: int) -> str:
+    agent_data = agents.get(str(agent_id), {})
+    return str(agent_data.get("agent_name", f"Agent {agent_id}"))
+
+
+def _build_report_rows(simulation_data: dict[str, Any]):
+    """Build CSV rows. Player 1 is always the agent who made the first move."""
+    agents = simulation_data.get("agents") or simulation_data.get("players", {})
+    matches = simulation_data.get("matches", [])
+    match_rows: list[dict[str, Any]] = []
+    move_rows: list[dict[str, Any]] = []
+    per_match_agent_metrics: list[dict[str, Any]] = []
+
+    for match in matches:
+        match_number = _safe_int(match.get("match_number"), len(match_rows) + 1)
+        players = match.get("players", {})
+        first_seat = _safe_int(match.get("starting_player"), 1)
+        if first_seat not in (1, 2):
+            first_seat = 1
+        second_seat = 2 if first_seat == 1 else 1
+        first_player = players.get(str(first_seat), {})
+        second_player = players.get(str(second_seat), {})
+        first_stats = first_player.get("statistics", {})
+        second_stats = second_player.get("statistics", {})
+        first_id = _agent_id_for_seat(match, first_seat)
+        second_id = _agent_id_for_seat(match, second_seat)
+        first_name = str(first_player.get("agent_name", _agent_name_for_id(agents, first_id)))
+        second_name = str(second_player.get("agent_name", _agent_name_for_id(agents, second_id)))
+
+        winner_player = match.get("winner_player")
+        winner_agent_id = match.get("winner_agent_slot")
+        if winner_player in (1, 2):
+            winner_agent_id = _agent_id_for_seat(match, int(winner_player))
+        elif winner_player == 0 or str(winner_agent_id).lower() == "draw":
+            winner_agent_id = "draw"
+        elif winner_agent_id is None:
+            winner_agent_id = ""
+
+        if winner_agent_id in (1, 2, "1", "2"):
+            winner_agent_id = _safe_int(winner_agent_id)
+            winner_agent_name = _agent_name_for_id(agents, winner_agent_id)
+        elif str(winner_agent_id).lower() == "draw":
+            winner_agent_id = "draw"
+            winner_agent_name = "Draw"
+        else:
+            winner_agent_id = ""
+            winner_agent_name = "Unfinished"
+
+        move_count = _safe_int(match.get("move_count"), len(match.get("history", [])))
+        duration = _duration_seconds(match.get("started_at", ""), match.get("finished_at", ""))
+        first_turns = _safe_int(first_stats.get("turns"))
+        second_turns = _safe_int(second_stats.get("turns"))
+        first_total_time = _safe_float(first_stats.get("total_time_decide"))
+        second_total_time = _safe_float(second_stats.get("total_time_decide"))
+
+        row = {
+            "match_number": match_number,
+            "status": match.get("status", "unknown"),
+            "winner_agent_name": winner_agent_name,
+            "winner_agent_id": winner_agent_id,
+            "start_first_agent_id": first_id,
+            "total_moves_count": move_count,
+            "duration_second": duration if duration is not None else "",
+            "player_1_name": first_name,
+            "player_1_id": first_id,
+            "player_1_total_decision_time_second": first_total_time,
+            "player_1_average_decision_time_second": first_total_time / first_turns if first_turns else 0.0,
+            "player_2_name": second_name,
+            "player_2_id": second_id,
+            "player_2_total_decision_time_second": second_total_time,
+            "player_2_average_decision_time_second": second_total_time / second_turns if second_turns else 0.0,
+        }
+        match_rows.append(row)
+
+        role_metrics = {}
+        for agent_id, player_data, stats in (
+            (first_id, first_player, first_stats),
+            (second_id, second_player, second_stats),
+        ):
+            turns = _safe_int(stats.get("turns"))
+            total_time = _safe_float(stats.get("total_time_decide"))
+            role_metrics[agent_id] = {
+                "total_time": total_time,
+                "turns": turns,
+                "average_time": total_time / turns if turns else 0.0,
+                "seat": first_seat if agent_id == first_id else second_seat,
+            }
+        per_match_agent_metrics.append({
+            "match_number": match_number,
+            "status": match.get("status", "unknown"),
+            "winner_agent_id": winner_agent_id,
+            "move_count": move_count,
+            "agents": role_metrics,
+        })
+
+        # Move detail is unconditional: every legal move is preserved in this CSV.
+        for move_index, move in enumerate(match.get("history", []), start=1):
+            seat = _safe_int(move.get("player"), 0)
+            agent_id = _agent_id_for_seat(match, seat) if seat in (1, 2) else ""
+            player_data = players.get(str(seat), {}) if seat in (1, 2) else {}
+            move_rows.append({
+                "match_number": match_number,
+                "move_number": move_index,
+                "player": seat,
+                "agent_id": agent_id,
+                "agent_name": player_data.get("agent_name", "Unknown"),
+                "row": _safe_int(move.get("row")) + 1,
+                "column": _safe_int(move.get("col")) + 1,
+                "decision_time_seconds": _safe_float(move.get("time_decide")),
+                "statistics_json": json.dumps(move.get("stats", {}), ensure_ascii=False, default=_json_default),
+            })
+
+    return match_rows, move_rows, per_match_agent_metrics
+
+
+def _build_agent_summary(simulation_data: dict[str, Any], match_rows: list[dict[str, Any]]):
+    agents = simulation_data.get("agents") or simulation_data.get("players", {})
+    scores = simulation_data.get("scores", {})
+    summaries = []
+    for agent_id in (1, 2):
+        score = scores.get(str(agent_id), {})
+        wins = _safe_int(score.get("wins"))
+        losses = _safe_int(score.get("losses"))
+        draws = _safe_int(score.get("ties", score.get("draws", 0)))
+        games = wins + losses + draws
+        total_turns = 0
+        total_decision_time = 0.0
+        for match in simulation_data.get("matches", []):
+            for player_data in match.get("players", {}).values():
+                if _safe_int(player_data.get("agent_slot")) == agent_id:
+                    stats = player_data.get("statistics", {})
+                    total_turns += _safe_int(stats.get("turns"))
+                    total_decision_time += _safe_float(stats.get("total_time_decide"))
+
+        summaries.append({
+            "agent_id": agent_id,
+            "agent_name": _agent_name_for_id(agents, agent_id),
+            "agent_key": agents.get(str(agent_id), {}).get("agent_key", ""),
+            "wins": wins,
+            "losses": losses,
+            "draws": draws,
+            "games": games,
+            "win_rate_percent": 100.0 * wins / games if games else 0.0,
+            "score_rate_percent": 100.0 * (wins + 0.5 * draws) / games if games else 0.0,
+            "total_moves": total_turns,
+            "total_decision_time_seconds": total_decision_time,
+            "average_decision_time_seconds": total_decision_time / total_turns if total_turns else 0.0,
+        })
+    return summaries
+
+
+def _create_simulation_charts(
+    simulation_data: dict[str, Any],
+    graph_dir: Path,
+    agent_summary: list[dict[str, Any]],
+    match_rows: list[dict[str, Any]],
+    per_match_metrics: list[dict[str, Any]],
+) -> list[Path]:
+    """Create outcome and per-match average decision-time charts."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import numpy as np
+
+    graph_dir.mkdir(parents=True, exist_ok=True)
+    created: list[Path] = []
+    role_colors = {1: "#2878B5", 2: "#E07A32"}
+    outcome_colors = {"wins": "#2E9D63", "draws": "#E3B341", "losses": "#D65353"}
+    labels = [f"Agent {item['agent_id']}\n{item['agent_name']}" for item in agent_summary]
+
+    # Remove files generated by older versions so a reused report folder cannot
+    # accidentally retain charts that are no longer part of the report format.
+    for obsolete_name in ("summary_dashboard.png", "match_length_analysis.png"):
+        obsolete_path = graph_dir / obsolete_name
+        if obsolete_path.exists():
+            obsolete_path.unlink()
+
+    # Outcome chart: the legend is deliberately placed below the two agent rows.
+    figure, ax = plt.subplots(figsize=(11, 6.2))
+    y = np.arange(2)
+    left = np.zeros(2)
+    for key, title in (("wins", "Wins"), ("draws", "Draws"), ("losses", "Losses")):
+        values = np.array([item[key] for item in agent_summary], dtype=float)
+        bars = ax.barh(
+            y,
+            values,
+            left=left,
+            height=0.52,
+            color=outcome_colors[key],
+            label=title,
+        )
+        for index, (bar, value, summary) in enumerate(zip(bars, values, agent_summary)):
+            if value > 0:
+                percentage = 100.0 * value / summary["games"] if summary["games"] else 0.0
+                ax.text(
+                    left[index] + value / 2,
+                    bar.get_y() + bar.get_height() / 2,
+                    f"{int(value)} ({percentage:.1f}%)",
+                    ha="center",
+                    va="center",
+                    fontsize=9,
+                    color="white",
+                    fontweight="bold",
+                )
+        left += values
+    ax.set_yticks(y, labels)
+    ax.invert_yaxis()
+    ax.set_xlabel("Number of matches")
+    ax.set_title("Outcome breakdown by agent identity")
+    ax.legend(
+        frameon=False,
+        ncols=3,
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.17),
+        borderaxespad=0.0,
+    )
+    ax.grid(axis="x", alpha=0.25)
+    ax.set_axisbelow(True)
+    figure.subplots_adjust(bottom=0.25, left=0.25)
+    outcome_path = graph_dir / "outcome_breakdown.png"
+    figure.savefig(outcome_path, dpi=190, bbox_inches="tight")
+    plt.close(figure)
+    created.append(outcome_path)
+
+    # Decision-time chart: plot every match, but display only a small, evenly
+    # spaced set of integer x-axis labels. This prevents overlap for long runs.
+    figure, ax = plt.subplots(figsize=(14, 6.8))
+    all_values: list[float] = []
+    observed_match_numbers: set[int] = set()
+
+    for agent_id in (1, 2):
+        xs: list[int] = []
+        ys: list[float] = []
+        for item in per_match_metrics:
+            metric = item["agents"].get(agent_id)
+            if metric is not None and metric["turns"] > 0:
+                match_number = _safe_int(item["match_number"])
+                xs.append(match_number)
+                ys.append(metric["average_time"] * 1000.0)
+                observed_match_numbers.add(match_number)
+
+        if xs:
+            marker_interval = max(1, len(xs) // 35)
+            ax.plot(
+                xs,
+                ys,
+                marker="o",
+                markevery=marker_interval,
+                linewidth=1.8,
+                markersize=4,
+                color=role_colors[agent_id],
+                label=f"Agent {agent_id} — {agent_summary[agent_id - 1]['agent_name']}",
+            )
+            all_values.extend(ys)
+            mean_value = float(np.mean(ys))
+            ax.axhline(
+                mean_value,
+                color=role_colors[agent_id],
+                linestyle="--",
+                alpha=0.45,
+                label=f"Agent {agent_id} mean: {mean_value:.3f} ms",
+            )
+
+    # Prefer actual match numbers from the match table, falling back to the
+    # recorded decision-time rows for incomplete or partially exported runs.
+    match_numbers = sorted({
+        _safe_int(row.get("match_number"))
+        for row in match_rows
+        if _safe_int(row.get("match_number")) > 0
+    } or observed_match_numbers)
+    if match_numbers:
+        max_tick_labels = 11
+        if len(match_numbers) <= max_tick_labels:
+            tick_values = match_numbers
+        else:
+            tick_indices = np.linspace(
+                0, len(match_numbers) - 1, num=max_tick_labels, dtype=int
+            )
+            tick_values = [match_numbers[index] for index in sorted(set(tick_indices))]
+        ax.set_xticks(tick_values)
+        ax.set_xticklabels([str(value) for value in tick_values], rotation=35, ha="right")
+        if len(match_numbers) > 1:
+            ax.set_xlim(match_numbers[0], match_numbers[-1])
+        else:
+            ax.set_xlim(match_numbers[0] - 0.5, match_numbers[0] + 0.5)
+
+    ax.set_xlabel("Match number")
+    ax.set_ylabel("Average decision time (milliseconds / move)")
+    ax.set_title("Average decision time in each match")
+    if all_values:
+        ax.set_ylim(bottom=0)
+        ax.legend(frameon=False, ncols=2, fontsize=9)
+    else:
+        ax.text(
+            0.5,
+            0.5,
+            "No decision-time data",
+            ha="center",
+            va="center",
+            transform=ax.transAxes,
+        )
+    ax.grid(alpha=0.25)
+    ax.margins(x=0.02)
+    figure.subplots_adjust(bottom=0.2, top=0.88, left=0.1, right=0.98)
+    decision_time_path = graph_dir / "decision_time_analysis.png"
+    figure.savefig(decision_time_path, dpi=190, bbox_inches="tight")
+    plt.close(figure)
+    created.append(decision_time_path)
+
+    return created
+
+
 def save_game(game_data: dict[str, Any], output_dir: str = "game_logs") -> Path:
-    """Save one normal game, including settings, statistics, and board views."""
+    """Save one normal game, always including the complete move history."""
     path = _numbered_report_path("caro_game", output_dir)
     lines = [
         "CARO / GOMOKU GAME REPORT",
@@ -91,25 +459,16 @@ def save_game(game_data: dict[str, Any], output_dir: str = "game_logs") -> Path:
             f"Statistics: {player.get('statistics', {})}",
             "",
         ])
-
     lines.extend(["RESULT", "-" * 72, game_data.get("result", "Game unfinished"), ""])
-    if game_data.get("store_detailed_log", True):
-        lines.extend(["MOVE HISTORY", "-" * 72])
-        for index, move in enumerate(game_data.get("history", []), start=1):
-            lines.append(
-                f"{index:>3}. Player {move['player']} -> row={move['row'] + 1}, "
-                f"col={move['col'] + 1} | time_decide={move.get('time_decide', 'N/A')} | "
-                f"stats={move.get('stats', {})}"
-            )
-        if not game_data.get("history"):
-            lines.append("No moves have been made.")
-    else:
-        lines.extend([
-            "MOVE HISTORY",
-            "-" * 72,
-            "Not stored (disabled in the game settings).",
-        ])
-
+    lines.extend(["MOVE HISTORY", "-" * 72])
+    for index, move in enumerate(game_data.get("history", []), start=1):
+        lines.append(
+            f"{index:>3}. Player {move['player']} -> row={move['row'] + 1}, "
+            f"col={move['col'] + 1} | time_decide={move.get('time_decide', 'N/A')} | "
+            f"stats={move.get('stats', {})}"
+        )
+    if not game_data.get("history"):
+        lines.append("No moves have been made.")
     lines.extend(["", "FINAL BOARD COMPARISON", "-" * 72])
     lines.extend(_format_board_comparison(
         game_data.get("board", []), game_data.get("winning_line", [])
@@ -119,90 +478,141 @@ def save_game(game_data: dict[str, Any], output_dir: str = "game_logs") -> Path:
 
 
 def save_simulation(simulation_data: dict[str, Any], output_dir: str = "game_logs") -> Path:
-    """Save a complete or interrupted bot-vs-bot batch in one TXT report."""
-    path = _numbered_report_path("caro_simulation", output_dir)
-    scores = simulation_data["scores"]
-    players = simulation_data["players"]
-    records = simulation_data.get("matches", [])
-    target_games = simulation_data.get("num_games", len(records))
-    completed_games = simulation_data.get("completed_games", len(records))
-    store_detailed_log = bool(simulation_data.get("store_detailed_log", True))
+    """Write TXT, CSV and graph output for one simulation."""
+    report_dir = _numbered_simulation_folder(output_dir)
+    generated_at = datetime.now().isoformat(timespec="milliseconds")
+    agents = simulation_data.get("agents") or simulation_data.get("players", {})
+    match_rows, move_rows, per_match_metrics = _build_report_rows(simulation_data)
+    agent_summary = _build_agent_summary(simulation_data, match_rows)
+    graph_dir = report_dir / "graphs"
 
+    # Matplotlib uses process-global state; serialize chart generation when two
+    # interrupted simulations are exported concurrently during fast restarts.
+    with _CHART_LOCK:
+        graph_paths = _create_simulation_charts(
+            simulation_data, graph_dir, agent_summary, match_rows, per_match_metrics
+        )
+
+    _write_csv(
+        report_dir / "matches.csv",
+        [
+            "match_number", "status", "winner_agent_name", "winner_agent_id",
+            "start_first_agent_id", "total_moves_count", "duration_second",
+            "player_1_name", "player_1_id", "player_1_total_decision_time_second",
+            "player_1_average_decision_time_second", "player_2_name", "player_2_id",
+            "player_2_total_decision_time_second", "player_2_average_decision_time_second",
+        ],
+        match_rows,
+    )
+    _write_csv(
+        report_dir / "agent_summary.csv",
+        [
+            "agent_id", "agent_name", "agent_key", "wins", "losses", "draws", "games",
+            "win_rate_percent", "score_rate_percent", "total_moves",
+            "total_decision_time_seconds", "average_decision_time_seconds",
+        ],
+        agent_summary,
+    )
+    _write_csv(
+        report_dir / "move_history.csv",
+        [
+            "match_number", "move_number", "player", "agent_id", "agent_name",
+            "row", "column", "decision_time_seconds", "statistics_json",
+        ],
+        move_rows,
+    )
+
+    scores = simulation_data.get("scores", {})
+    target_games = simulation_data.get("num_games", len(match_rows))
+    completed_games = simulation_data.get("completed_games", len(match_rows))
     lines = [
         "CARO / GOMOKU SIMULATION REPORT",
-        "=" * 78,
-        f"Saved at: {datetime.now().isoformat(timespec='seconds')}",
+        "=" * 88,
+        f"Generated at: {generated_at}",
         f"Simulation status: {simulation_data.get('status', 'unknown')}",
         f"Games requested: {target_games}",
         f"Completed games: {completed_games}",
-        f"Match records stored: {len(records)}",
+        f"Match records stored: {len(match_rows)}",
         "",
-        "BOARD SETTINGS",
-        "-" * 78,
-        f"Board size: {simulation_data['board_size']} x {simulation_data['board_size']}",
-        f"Consecutive pieces to win: {simulation_data['win_length']}",
-        f"Automatic: {'Yes' if simulation_data.get('automatic', simulation_data.get('auto_start_next_match', True)) else 'No (press Enter between bot moves and matches)'}",
-        f"Store detailed log: {'Yes' if store_detailed_log else 'No'}",
+        "BOARD AND SIMULATION SETTINGS",
+        "-" * 88,
+        f"Board size: {simulation_data.get('board_size', 'N/A')} x {simulation_data.get('board_size', 'N/A')}",
+        f"Consecutive pieces to win: {simulation_data.get('win_length', 'N/A')}",
+        f"Automatic bot moves / next matches: {'Yes' if simulation_data.get('automatic', True) else 'No'}",
+        f"Alternate agents between matches: {'Yes' if simulation_data.get('alternate_agents', False) else 'No'}",
+        "  Schedule: odd-numbered matches use the original assignment; even-numbered matches swap Agent 1 and Agent 2." if simulation_data.get("alternate_agents", False) else "  Schedule: each agent remains on its initially selected player side.",
         "",
-        "AGENTS AND TOTAL RESULTS",
-        "-" * 78,
+        "AGENTS (IDENTITY IS PRESERVED WHEN SEATS ARE SWAPPED)",
+        "-" * 88,
     ]
-
-    for player_id in (1, 2):
-        player = players[str(player_id)]
-        score = scores[str(player_id)]
+    for agent in agent_summary:
+        agent_data = agents.get(str(agent["agent_id"]), {})
         lines.extend([
-            f"Player {player_id}: {player['agent_name']}",
-            f"Parameters: {player.get('parameters', {})}",
-            f"Wins: {score['wins']}",
-            f"Losses: {score['losses']}",
-            f"Ties: {score['ties']}",
-            "",
+            f"Agent {agent['agent_id']}: {agent['agent_name']}",
+            f"  Key: {agent.get('agent_key', '')}",
+            f"  Parameters: {agent_data.get('parameters', {})}",
         ])
 
-    lines.extend(["DETAIL OF EVERY MATCH", "=" * 78])
-    for match in records:
-        history = match.get("history", [])
-        move_count = match.get("move_count", len(history))
+    lines.extend([
+        "",
+        "AGGREGATE RESULTS BY AGENT",
+        "-" * 88,
+        f"{'Agent':<28} {'W':>5} {'D':>5} {'L':>5} {'Win rate':>12} {'Score rate':>12} {'Avg ms/move':>14}",
+        "-" * 88,
+    ])
+    for agent in agent_summary:
+        lines.append(
+            f"Agent {agent['agent_id']} - {agent['agent_name']:<18} "
+            f"{agent['wins']:>5} {agent['draws']:>5} {agent['losses']:>5} "
+            f"{agent['win_rate_percent']:>11.2f}% {agent['score_rate_percent']:>11.2f}% "
+            f"{agent['average_decision_time_seconds'] * 1000.0:>13.3f}"
+        )
+    lines.extend([
+        "",
+        "Metric definitions:",
+        "  Win rate = wins / completed games x 100% (draws are not counted as wins).",
+        "  Score rate = (wins + 0.5 x draws) / completed games x 100%.",
+        "  Average ms/move = total agent decision time / that agent's number of moves.",
+        "",
+        "MATCH-BY-MATCH RESULTS",
+        "=" * 88,
+    ])
+
+    match_lookup = {item["match_number"]: item for item in simulation_data.get("matches", [])}
+    for row in match_rows:
+        match = match_lookup.get(_safe_int(row["match_number"]), {})
+        players = match.get("players", {})
+        first_seat = _safe_int(match.get("starting_player"), 1)
+        if first_seat not in (1, 2):
+            first_seat = 1
+        second_seat = 2 if first_seat == 1 else 1
+        first_data = players.get(str(first_seat), {})
+        second_data = players.get(str(second_seat), {})
+        first_stats = first_data.get("statistics", {})
+        second_stats = second_data.get("statistics", {})
         lines.extend([
             "",
-            f"MATCH #{match['match_number']}",
-            "-" * 78,
-            f"Status: {match.get('status', 'completed')}",
-            f"Result: {match.get('result', 'unfinished')}",
-            f"Winner: {match.get('winner', 'unknown')}",
-            f"Moves: {move_count}",
-            f"Started: {match.get('started_at', 'N/A')}",
-            f"Finished: {match.get('finished_at', 'N/A')}",
+            f"MATCH #{row['match_number']}  |  {str(row['status']).upper()}",
+            "-" * 88,
+            f"Winner: {row['winner_agent_name']} (Agent ID: {row['winner_agent_id']})",
+            f"Starting agent: Agent {row['start_first_agent_id']} — {row['player_1_name']}",
+            f"Total moves: {row['total_moves_count']}",
+            f"Duration: {row['duration_second']} seconds" if row["duration_second"] != "" else "Duration: N/A",
+            f"Player 1: Agent {row['player_1_id']} — {row['player_1_name']}",
+            f"  Total decision time: {row['player_1_total_decision_time_second']:.6f}s",
+            f"  Average decision time: {row['player_1_average_decision_time_second'] * 1000.0:.3f}ms/move",
+            f"  Accumulated statistics (sum across turns): {first_stats.get('accumulated_stats', {})}",
+            f"Player 2: Agent {row['player_2_id']} — {row['player_2_name']}",
+            f"  Total decision time: {row['player_2_total_decision_time_second']:.6f}s",
+            f"  Average decision time: {row['player_2_average_decision_time_second'] * 1000.0:.3f}ms/move",
+            f"  Accumulated statistics (sum across turns): {second_stats.get('accumulated_stats', {})}",
+            "",
+            "Final board comparison:",
         ])
-        for player_id in (1, 2):
-            detail = match.get("players", {}).get(str(player_id), {})
-            stat = detail.get("statistics", {})
-            lines.append(
-                f"Player {player_id} ({detail.get('agent_name', 'Unknown')}): "
-                f"moves={stat.get('turns', 0)}, "
-                f"total_time_decide={stat.get('total_time_decide', 0.0):.6f}s, "
-                f"last_stats={stat.get('last_stats', {})}"
-            )
-
-        if store_detailed_log:
-            lines.extend(["", "Move history:"])
-            for move_index, move in enumerate(history, start=1):
-                lines.append(
-                    f"  {move_index:>3}. Player {move['player']} -> "
-                    f"row={move['row'] + 1}, col={move['col'] + 1} | "
-                    f"time_decide={move.get('time_decide', 'N/A')} | "
-                    f"stats={move.get('stats', {})}"
-                )
-            if not history:
-                lines.append("  No moves were recorded.")
-        else:
-            lines.extend(["", "Move history: Not stored (disabled in simulation settings)."])
-
-        lines.extend(["", "Final board comparison:"])
-        lines.extend("  " + row for row in _format_board_comparison(
+        lines.extend("  " + row_text for row_text in _format_board_comparison(
             match.get("board", []), match.get("winning_line", [])
         ))
 
-    path.write_text("\n".join(lines), encoding="utf-8")
-    return path
+    lines.extend(["", "END OF REPORT"])
+    (report_dir / "simulation_report.txt").write_text("\n".join(lines), encoding="utf-8")
+    return report_dir
