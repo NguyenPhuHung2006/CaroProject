@@ -27,13 +27,14 @@ from the agent search implementations.
   `move_history.csv`, and a `graphs/` folder containing:
   - `outcome_breakdown.png`
   - `decision_time_analysis.png` (uses spaced match-number labels to remain readable for large simulations)
+  - `summary_dashboard.png` (a combined image containing both charts above)
 - `matches.csv` uses the agent who moves first as Player 1, even when the agents
   alternate seats between matches.
 - Move-level details are always exported to `move_history.csv`; the TXT report
   contains per-match accumulated agent statistics and final board comparisons.
 - Interrupted simulation reports are prepared in a background thread so the
   interface can restart or close without waiting for chart rendering.
-- Games involving at least one human player (User vs User or User vs Agent) are saved to a numbered folder under `game_logs/`. Each folder contains `game_report.txt`, `move_history.csv`, and `graphs/decision_time_analysis.png`. The report shows each player’s total and average decision time; human decision time is measured from the start of their turn until they submit a valid move. Time values are displayed to three decimal places.
+- Games involving at least one human player (User vs User or User vs Agent) are saved to a numbered folder under `game_logs/`. Each folder contains `game_report.txt`, `move_history.csv`, and a `graphs/` folder with `decision_time_analysis.png`, `outcome_breakdown.png`, and `summary_dashboard.png` (the latter combines the two charts). The report shows each player’s total and average decision time; human decision time is measured from the start of their turn until they submit a valid move. Time values are displayed to three decimal places.
 - Agent-vs-Agent games outside Simulation retain the previous sequential TXT report format.
 
 ## Run
