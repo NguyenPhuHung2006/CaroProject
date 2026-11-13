@@ -33,7 +33,8 @@ from the agent search implementations.
   contains per-match accumulated agent statistics and final board comparisons.
 - Interrupted simulation reports are prepared in a background thread so the
   interface can restart or close without waiting for chart rendering.
-- Normal game reports are saved as sequential TXT files.
+- Games involving at least one human player (User vs User or User vs Agent) are saved to a numbered folder under `game_logs/`. Each folder contains `game_report.txt`, `move_history.csv`, and `graphs/decision_time_analysis.png`. The report shows each player’s total and average decision time; human decision time is measured from the start of their turn until they submit a valid move. Time values are displayed to three decimal places.
+- Agent-vs-Agent games outside Simulation retain the previous sequential TXT report format.
 
 ## Run
 
@@ -72,7 +73,7 @@ return {
 }
 ```
 
-The UI measures `time_decide` around each decision.
+The UI measures agent `time_decide` around each agent decision and measures human decision time from turn activation until a valid move is submitted.
 
 ## Add another agent
 

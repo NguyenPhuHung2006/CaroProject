@@ -309,6 +309,10 @@ class GameScreen:
         self.stat_scroll_offsets = {1: 0, 2: 0}
         self.details_stat_scroll_offsets = {1: 0, 2: 0}
         self.match_started_at = datetime.now().isoformat(timespec="milliseconds")
+        self.match_finished_at = None
+        # Human decision time is measured from the moment the turn becomes active
+        # until a valid move is submitted. Agent time remains measured inside choose_move().
+        self.turn_started_at = time.perf_counter()
         self.match_recorded = False
         self.ai_error = None
         self.move_warning = None
@@ -434,7 +438,9 @@ class GameScreen:
         for player in (1, 2):
             configured = self._agent_config_for_player(player)
             players[str(player)] = {
+                "agent_key": configured["agent_key"],
                 "agent_name": self.agent_specs[player].name,
+                "is_human": self.agent_specs[player].is_human,
                 "parameters": configured["parameters"],
                 "statistics": deepcopy(self.agent_stats[player]),
             }
@@ -447,6 +453,8 @@ class GameScreen:
         return {
             "board_size": self.state.board_size,
             "win_length": self.state.win_length,
+            "started_at": self.match_started_at,
+            "finished_at": self.match_finished_at,
             "players": players,
             "result": result,
             "history": deepcopy(self.state.history),
@@ -776,6 +784,13 @@ class GameScreen:
         self.move_warning = None
         self.move_warning_until = 0.0
 
+        if elapsed is None and self.agent_specs[player].is_human:
+            turn_started_at = self.turn_started_at
+            elapsed = (
+                max(0.0, time.perf_counter() - turn_started_at)
+                if turn_started_at is not None else 0.0
+            )
+
         move_record = self.state.history[-1]
         move_record["time_decide"] = elapsed
         move_record["stats"] = dict(stats)
@@ -794,11 +809,14 @@ class GameScreen:
         summary["last_move"] = (row, col)
 
         if self.state.is_over:
+            self.turn_started_at = None
+            self.match_finished_at = datetime.now().isoformat(timespec="milliseconds")
             if self.simulation:
                 self._record_finished_match()
             else:
                 self.status = "DRAW!" if self.state.winner == 0 else f"PLAYER {self.state.winner} WINS!"
         else:
+            self.turn_started_at = time.perf_counter()
             if self.simulation and not self.automatic:
                 # Pause after each bot move. Enter authorizes the next bot turn.
                 self.waiting_for_bot_step = True

@@ -435,8 +435,283 @@ def _create_simulation_charts(
     return created
 
 
+def _numbered_game_folder(output_dir: str = "game_logs") -> Path:
+    """Create a numbered folder for a game involving at least one human player."""
+    root = Path(output_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    pattern = re.compile(r"^caro_game_(\d+)(?:\.txt)?$")
+    highest_index = -1
+    for existing_path in root.iterdir():
+        match = pattern.match(existing_path.name)
+        if match:
+            highest_index = max(highest_index, int(match.group(1)))
+    next_index = highest_index + 1
+    while True:
+        candidate = root / f"caro_game_{next_index}"
+        try:
+            candidate.mkdir()
+            return candidate
+        except FileExistsError:
+            next_index += 1
+
+
+def _game_player_decision_metrics(game_data: dict[str, Any], player_id: str):
+    player = game_data.get("players", {}).get(player_id, {})
+    statistics = player.get("statistics", {})
+    history = game_data.get("history", [])
+    player_moves = [
+        move for move in history
+        if str(move.get("player")) == player_id
+    ]
+    move_times = [
+        _safe_float(move.get("time_decide"))
+        for move in player_moves
+        if move.get("time_decide") is not None
+    ]
+    total_time = _safe_float(statistics.get("total_time_decide"), sum(move_times))
+    # Fall back to the move history when reading reports created by older builds.
+    if total_time == 0.0 and move_times:
+        total_time = sum(move_times)
+    turns = _safe_int(statistics.get("turns"), len(player_moves))
+    if turns == 0 and player_moves:
+        turns = len(player_moves)
+    average_time = total_time / turns if turns else 0.0
+    return player, statistics, player_moves, turns, total_time, average_time
+
+
+def _create_game_decision_chart(
+    graph_dir: Path,
+    game_data: dict[str, Any],
+) -> Path | None:
+    """Create a per-move decision-time chart for a human-involved game."""
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from matplotlib.ticker import FuncFormatter
+    except ImportError:
+        return None
+
+    history = game_data.get("history", [])
+    figure, axis = plt.subplots(figsize=(11.5, 5.4), constrained_layout=True)
+    plotted = False
+    player_names = {}
+    for player_id in ("1", "2"):
+        player = game_data.get("players", {}).get(player_id, {})
+        player_names[player_id] = player.get("agent_name", f"Player {player_id}")
+        x_values = []
+        y_values = []
+        for move_number, move in enumerate(history, start=1):
+            if str(move.get("player")) != player_id:
+                continue
+            decision_time = move.get("time_decide")
+            if decision_time is None:
+                continue
+            x_values.append(move_number)
+            y_values.append(_safe_float(decision_time))
+        if x_values:
+            axis.plot(
+                x_values,
+                y_values,
+                marker="o",
+                markersize=5,
+                linewidth=1.8,
+                label=f"Player {player_id} — {player_names[player_id]}",
+            )
+            average = sum(y_values) / len(y_values)
+            axis.axhline(average, linestyle="--", linewidth=1, alpha=0.65)
+            axis.annotate(
+                f"avg {average:.3f}s",
+                xy=(x_values[-1], average),
+                xytext=(5, 5),
+                textcoords="offset points",
+                fontsize=8,
+            )
+            plotted = True
+
+    axis.set_title("Decision Time by Move", fontsize=14, fontweight="bold", pad=14)
+    axis.set_xlabel("Move number")
+    axis.set_ylabel("Decision time (seconds)")
+    axis.yaxis.set_major_formatter(FuncFormatter(lambda value, _position: f"{value:.3f}"))
+    axis.grid(axis="both", alpha=0.25)
+    if plotted:
+        axis.legend(loc="best", frameon=True)
+        axis.margins(x=0.04)
+    else:
+        axis.text(
+            0.5, 0.5, "No decision-time data recorded",
+            ha="center", va="center", transform=axis.transAxes,
+        )
+    chart_path = graph_dir / "decision_time_analysis.png"
+    figure.savefig(chart_path, dpi=190, bbox_inches="tight")
+    plt.close(figure)
+    return chart_path
+
+
+def _save_human_game_report(game_data: dict[str, Any], output_dir: str) -> Path:
+    """Write a polished report bundle for User-vs-User or User-vs-Agent games."""
+    report_dir = _numbered_game_folder(output_dir)
+    graph_dir = report_dir / "graphs"
+    graph_dir.mkdir(parents=True, exist_ok=True)
+
+    players = game_data.get("players", {})
+    history = game_data.get("history", [])
+    generated_at = datetime.now()
+    started_at = game_data.get("started_at")
+    finished_at = game_data.get("finished_at") or generated_at.isoformat(timespec="milliseconds")
+    duration = _duration_seconds(started_at or "", finished_at)
+    board_size = game_data.get("board_size", "N/A")
+
+    player_metrics = {}
+    for player_id in ("1", "2"):
+        player, statistics, player_moves, turns, total_time, average_time = (
+            _game_player_decision_metrics(game_data, player_id)
+        )
+        player_metrics[player_id] = {
+            "player": player,
+            "statistics": statistics,
+            "moves": player_moves,
+            "turns": turns,
+            "total_time": total_time,
+            "average_time": average_time,
+        }
+
+    # Keep the CSV focused on the full move-by-move record. All time values
+    # are rounded to milliseconds so exported numeric values match the report.
+    move_rows = []
+    for move_number, move in enumerate(history, start=1):
+        player_id = str(move.get("player", ""))
+        player = players.get(player_id, {})
+        decision_time = move.get("time_decide")
+        move_rows.append({
+            "move_number": move_number,
+            "player_id": player_id,
+            "player_name": player.get("agent_name", f"Player {player_id}"),
+            "piece": "X" if player_id == "1" else "O" if player_id == "2" else "",
+            "row": _safe_int(move.get("row")) + 1,
+            "column": _safe_int(move.get("col")) + 1,
+            "decision_time_seconds": (
+                round(_safe_float(decision_time), 3) if decision_time is not None else ""
+            ),
+            "statistics_json": json.dumps(
+                move.get("stats", {}), ensure_ascii=False, default=_json_default
+            ),
+        })
+    _write_csv(
+        report_dir / "move_history.csv",
+        [
+            "move_number", "player_id", "player_name", "piece", "row", "column",
+            "decision_time_seconds", "statistics_json",
+        ],
+        move_rows,
+    )
+
+    # Serialize with simulation chart generation because Matplotlib keeps
+    # process-global state and interrupted reports may be written in parallel.
+    with _CHART_LOCK:
+        _create_game_decision_chart(graph_dir, game_data)
+
+    width = 88
+    lines = [
+        "CARO / GOMOKU GAME REPORT",
+        "=" * width,
+        f"Generated at: {generated_at.isoformat(timespec='milliseconds')}",
+        f"Game status: {'Completed' if game_data.get('result') not in (None, 'Game unfinished') else 'Unfinished'}",
+        "",
+        "GAME OVERVIEW",
+        "-" * width,
+        f"Board size: {board_size} x {board_size}",
+        f"Consecutive pieces to win: {game_data.get('win_length', 'N/A')}",
+        f"Total moves: {len(history)}",
+        f"Started at: {started_at or 'N/A'}",
+        f"Finished at: {game_data.get('finished_at') or 'Not finished'}",
+        f"Game duration: {duration:.3f}s" if duration is not None else "Game duration: N/A",
+        "",
+        "GAME RESULT",
+        "-" * width,
+        str(game_data.get("result", "Game unfinished")),
+        "",
+        "PLAYER PERFORMANCE",
+        "-" * width,
+    ]
+
+    for player_id in ("1", "2"):
+        metrics = player_metrics[player_id]
+        player = metrics["player"]
+        is_human = bool(player.get("is_human")) or player.get("agent_key") == "user"
+        piece = "X" if player_id == "1" else "O"
+        lines.extend([
+            f"PLAYER {player_id} — {player.get('agent_name', f'Player {player_id}')} ({piece})",
+            f"  Total decision time: {metrics['total_time']:.3f}s",
+            f"  Average decision time: {metrics['average_time']:.3f}s/move",
+        ])
+        if not is_human:
+            parameters = player.get("parameters", {})
+            accumulated_stats = metrics["statistics"].get("accumulated_stats", {})
+            lines.append(f"  Parameters: {parameters}")
+            if accumulated_stats:
+                lines.append(f"  Accumulated agent statistics: {accumulated_stats}")
+        lines.append("")
+
+    lines.extend([
+        "MOVE HISTORY",
+        "-" * width,
+        f"{'Move':>4}  {'Player':<31} {'Piece':<5} {'Position':<14} {'Decision time':>16}",
+        "-" * width,
+    ])
+    if not history:
+        lines.append("No moves have been made.")
+    else:
+        for move_number, move in enumerate(history, start=1):
+            player_id = str(move.get("player", ""))
+            player = players.get(player_id, {})
+            player_name = str(player.get("agent_name", f"Player {player_id}"))
+            player_label = f"Player {player_id} — {player_name}"
+            piece = "X" if player_id == "1" else "O" if player_id == "2" else "?"
+            position = f"({ _safe_int(move.get('row')) + 1}, {_safe_int(move.get('col')) + 1})"
+            decision_time = move.get("time_decide")
+            time_label = f"{_safe_float(decision_time):.3f}s" if decision_time is not None else "N/A"
+            lines.append(
+                f"{move_number:>4}  {player_label:<31.31} {piece:<5} {position:<14} {time_label:>16}"
+            )
+            move_stats = move.get("stats", {})
+            if move_stats:
+                lines.append(f"      Agent statistics: {move_stats}")
+
+    lines.extend([
+        "",
+        "FINAL BOARD COMPARISON",
+        "-" * width,
+    ])
+    lines.extend(_format_board_comparison(
+        game_data.get("board", []), game_data.get("winning_line", [])
+    ))
+    lines.extend([
+        "",
+        "GENERATED FILES",
+        "-" * width,
+        "game_report.txt       This report",
+        "move_history.csv      Complete move-by-move history",
+        "graphs/decision_time_analysis.png   Decision time for each move",
+    ])
+
+    (report_dir / "game_report.txt").write_text("\n".join(lines), encoding="utf-8")
+    return report_dir
+
+
 def save_game(game_data: dict[str, Any], output_dir: str = "game_logs") -> Path:
-    """Save one normal game, always including the complete move history."""
+    """Save one game, using a report bundle only when a human is participating."""
+    players = game_data.get("players", {})
+    has_human = any(
+        bool(player.get("is_human"))
+        or str(player.get("agent_key", "")).lower() == "user"
+        or str(player.get("agent_name", "")).lower() == "user"
+        for player in players.values()
+    )
+    if has_human:
+        return _save_human_game_report(game_data, output_dir)
+
+    # Preserve the previous single-file format for Agent-vs-Agent normal games.
     path = _numbered_report_path("caro_game", output_dir)
     lines = [
         "CARO / GOMOKU GAME REPORT",
@@ -452,7 +727,7 @@ def save_game(game_data: dict[str, Any], output_dir: str = "game_logs") -> Path:
         "-" * 72,
     ]
     for player_id in ("1", "2"):
-        player = game_data["players"][player_id]
+        player = players[player_id]
         lines.extend([
             f"Player {player_id}: {player['agent_name']}",
             f"Parameters: {player.get('parameters', {})}",
