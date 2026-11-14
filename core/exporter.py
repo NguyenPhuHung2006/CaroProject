@@ -257,10 +257,17 @@ def _build_agent_summary(simulation_data: dict[str, Any], match_rows: list[dict[
                     total_turns += _safe_int(stats.get("turns"))
                     total_decision_time += _safe_float(stats.get("total_time_decide"))
 
+        agent_parameters = json.dumps(
+            agents.get(str(agent_id), {}).get("parameters", {}),
+            ensure_ascii=False,
+            sort_keys=True,
+            default=_json_default,
+        )
         summaries.append({
             "agent_id": agent_id,
             "agent_name": _agent_name_for_id(agents, agent_id),
             "agent_key": agents.get(str(agent_id), {}).get("agent_key", ""),
+            "agent_parameters": agent_parameters,
             "wins": wins,
             "losses": losses,
             "draws": draws,
@@ -990,8 +997,8 @@ def save_simulation(simulation_data: dict[str, Any], output_dir: str = "game_log
     _write_csv(
         report_dir / "agent_summary.csv",
         [
-            "agent_id", "agent_name", "agent_key", "wins", "losses", "draws", "games",
-            "win_rate_percent", "score_rate_percent", "total_moves",
+            "agent_id", "agent_name", "agent_key", "agent_parameters",
+            "wins", "losses", "draws", "games", "win_rate_percent", "score_rate_percent", "total_moves",
             "total_decision_time_seconds", "average_decision_time_seconds",
         ],
         agent_summary,
