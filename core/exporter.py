@@ -8,6 +8,8 @@ import re
 import threading
 from typing import Any
 
+from core.statistics_charts import create_agent_summary_charts
+
 
 _CHART_LOCK = threading.Lock()
 
@@ -134,7 +136,6 @@ def _build_report_rows(simulation_data: dict[str, Any]):
     matches = simulation_data.get("matches", [])
     match_rows: list[dict[str, Any]] = []
     move_rows: list[dict[str, Any]] = []
-    per_match_agent_metrics: list[dict[str, Any]] = []
 
     for match in matches:
         match_number = _safe_int(match.get("match_number"), len(match_rows) + 1)
@@ -197,27 +198,6 @@ def _build_report_rows(simulation_data: dict[str, Any]):
         }
         match_rows.append(row)
 
-        role_metrics = {}
-        for agent_id, player_data, stats in (
-            (first_id, first_player, first_stats),
-            (second_id, second_player, second_stats),
-        ):
-            turns = _safe_int(stats.get("turns"))
-            total_time = _safe_float(stats.get("total_time_decide"))
-            role_metrics[agent_id] = {
-                "total_time": total_time,
-                "turns": turns,
-                "average_time": total_time / turns if turns else 0.0,
-                "seat": first_seat if agent_id == first_id else second_seat,
-            }
-        per_match_agent_metrics.append({
-            "match_number": match_number,
-            "status": match.get("status", "unknown"),
-            "winner_agent_id": winner_agent_id,
-            "move_count": move_count,
-            "agents": role_metrics,
-        })
-
         # Move detail is unconditional: every legal move is preserved in this CSV.
         for move_index, move in enumerate(match.get("history", []), start=1):
             seat = _safe_int(move.get("player"), 0)
@@ -235,10 +215,10 @@ def _build_report_rows(simulation_data: dict[str, Any]):
                 "statistics_json": json.dumps(move.get("stats", {}), ensure_ascii=False, default=_json_default),
             })
 
-    return match_rows, move_rows, per_match_agent_metrics
+    return match_rows, move_rows
 
 
-def _build_agent_summary(simulation_data: dict[str, Any], match_rows: list[dict[str, Any]]):
+def _build_agent_summary(simulation_data: dict[str, Any]):
     agents = simulation_data.get("agents") or simulation_data.get("players", {})
     scores = simulation_data.get("scores", {})
     summaries = []
@@ -282,276 +262,11 @@ def _build_agent_summary(simulation_data: dict[str, Any], match_rows: list[dict[
 
 
 def _create_simulation_charts(
-    simulation_data: dict[str, Any],
     graph_dir: Path,
     agent_summary: list[dict[str, Any]],
-    match_rows: list[dict[str, Any]],
-    per_match_metrics: list[dict[str, Any]],
 ) -> list[Path]:
-    """Create outcome and per-match average decision-time charts."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    import numpy as np
-
-    graph_dir.mkdir(parents=True, exist_ok=True)
-    created: list[Path] = []
-    role_colors = {1: "#2878B5", 2: "#E07A32"}
-    outcome_colors = {"wins": "#2E9D63", "draws": "#E3B341", "losses": "#D65353"}
-    labels = [f"Agent {item['agent_id']}\n{item['agent_name']}" for item in agent_summary]
-
-    # Remove only charts that are no longer part of the report format.
-    # summary_dashboard.png is now generated again below from the two charts.
-    obsolete_path = graph_dir / "match_length_analysis.png"
-    if obsolete_path.exists():
-        obsolete_path.unlink()
-
-    # Outcome chart: the legend is deliberately placed below the two agent rows.
-    figure, ax = plt.subplots(figsize=(11, 6.2))
-    y = np.arange(2)
-    left = np.zeros(2)
-    for key, title in (("wins", "Wins"), ("draws", "Draws"), ("losses", "Losses")):
-        values = np.array([item[key] for item in agent_summary], dtype=float)
-        bars = ax.barh(
-            y,
-            values,
-            left=left,
-            height=0.52,
-            color=outcome_colors[key],
-            label=title,
-        )
-        for index, (bar, value, summary) in enumerate(zip(bars, values, agent_summary)):
-            if value > 0:
-                percentage = 100.0 * value / summary["games"] if summary["games"] else 0.0
-                ax.text(
-                    left[index] + value / 2,
-                    bar.get_y() + bar.get_height() / 2,
-                    f"{int(value)} ({percentage:.1f}%)",
-                    ha="center",
-                    va="center",
-                    fontsize=9,
-                    color="white",
-                    fontweight="bold",
-                )
-        left += values
-    ax.set_yticks(y, labels)
-    ax.invert_yaxis()
-    ax.set_xlabel("Number of matches")
-    ax.set_title("Outcome breakdown by agent identity")
-    ax.legend(
-        frameon=False,
-        ncols=3,
-        loc="upper center",
-        bbox_to_anchor=(0.5, -0.17),
-        borderaxespad=0.0,
-    )
-    ax.grid(axis="x", alpha=0.25)
-    ax.set_axisbelow(True)
-    figure.subplots_adjust(bottom=0.25, left=0.25)
-    outcome_path = graph_dir / "outcome_breakdown.png"
-    figure.savefig(outcome_path, dpi=190, bbox_inches="tight")
-    plt.close(figure)
-    created.append(outcome_path)
-
-    # Decision-time chart: plot every match, but display only a small, evenly
-    # spaced set of integer x-axis labels. This prevents overlap for long runs.
-    figure, ax = plt.subplots(figsize=(14, 6.8))
-    all_values: list[float] = []
-    observed_match_numbers: set[int] = set()
-
-    for agent_id in (1, 2):
-        xs: list[int] = []
-        ys: list[float] = []
-        for item in per_match_metrics:
-            metric = item["agents"].get(agent_id)
-            if metric is not None and metric["turns"] > 0:
-                match_number = _safe_int(item["match_number"])
-                xs.append(match_number)
-                ys.append(metric["average_time"] * 1000.0)
-                observed_match_numbers.add(match_number)
-
-        if xs:
-            marker_interval = max(1, len(xs) // 35)
-            ax.plot(
-                xs,
-                ys,
-                marker="o",
-                markevery=marker_interval,
-                linewidth=1.8,
-                markersize=4,
-                color=role_colors[agent_id],
-                label=f"Agent {agent_id} — {agent_summary[agent_id - 1]['agent_name']}",
-            )
-            all_values.extend(ys)
-            mean_value = float(np.mean(ys))
-            ax.axhline(
-                mean_value,
-                color=role_colors[agent_id],
-                linestyle="--",
-                alpha=0.45,
-                label=f"Agent {agent_id} mean: {mean_value:.3f} ms",
-            )
-
-    # Prefer actual match numbers from the match table, falling back to the
-    # recorded decision-time rows for incomplete or partially exported runs.
-    match_numbers = sorted({
-        _safe_int(row.get("match_number"))
-        for row in match_rows
-        if _safe_int(row.get("match_number")) > 0
-    } or observed_match_numbers)
-    if match_numbers:
-        max_tick_labels = 11
-        if len(match_numbers) <= max_tick_labels:
-            tick_values = match_numbers
-        else:
-            tick_indices = np.linspace(
-                0, len(match_numbers) - 1, num=max_tick_labels, dtype=int
-            )
-            tick_values = [match_numbers[index] for index in sorted(set(tick_indices))]
-        ax.set_xticks(tick_values)
-        ax.set_xticklabels([str(value) for value in tick_values], rotation=35, ha="right")
-        if len(match_numbers) > 1:
-            ax.set_xlim(match_numbers[0], match_numbers[-1])
-        else:
-            ax.set_xlim(match_numbers[0] - 0.5, match_numbers[0] + 0.5)
-
-    ax.set_xlabel("Match number")
-    ax.set_ylabel("Average decision time (milliseconds / move)")
-    ax.set_title("Average decision time in each match")
-    if all_values:
-        ax.set_ylim(bottom=0)
-        ax.legend(frameon=False, ncols=2, fontsize=9)
-    else:
-        ax.text(
-            0.5,
-            0.5,
-            "No decision-time data",
-            ha="center",
-            va="center",
-            transform=ax.transAxes,
-        )
-    ax.grid(alpha=0.25)
-    ax.margins(x=0.02)
-    figure.subplots_adjust(bottom=0.2, top=0.88, left=0.1, right=0.98)
-    decision_time_path = graph_dir / "decision_time_analysis.png"
-    figure.savefig(decision_time_path, dpi=190, bbox_inches="tight")
-    plt.close(figure)
-    created.append(decision_time_path)
-
-    dashboard_path = _create_summary_dashboard(
-        graph_dir,
-        title="CARO SIMULATION SUMMARY",
-    )
-    if dashboard_path is not None:
-        created.append(dashboard_path)
-
-    return created
-
-
-def _create_summary_dashboard(
-    graph_dir: Path,
-    title: str = "CARO GAME SUMMARY",
-) -> Path | None:
-    """Combine outcome_breakdown.png and decision_time_analysis.png vertically."""
-    try:
-        from PIL import Image, ImageDraw, ImageFont
-    except ImportError:
-        return None
-
-    chart_files = (
-        ("OUTCOME BREAKDOWN", graph_dir / "outcome_breakdown.png"),
-        ("DECISION TIME ANALYSIS", graph_dir / "decision_time_analysis.png"),
-    )
-    if not all(path.is_file() for _label, path in chart_files):
-        return None
-
-    try:
-        images = []
-        for _label, path in chart_files:
-            with Image.open(path) as source_image:
-                images.append(source_image.convert("RGB"))
-    except (OSError, ValueError):
-        return None
-
-    # Keep source charts readable and preserve their aspect ratios. A common
-    # width makes the two panels align cleanly in the combined dashboard.
-    target_width = min(max(image.width for image in images), 2400)
-    resized_images = []
-    for image in images:
-        if image.width != target_width:
-            target_height = max(1, round(image.height * target_width / image.width))
-            image = image.resize(
-                (target_width, target_height),
-                Image.Resampling.LANCZOS,
-            )
-        resized_images.append(image)
-
-    padding = 38
-    title_height = 106
-    section_height = 42
-    panel_gap = 30
-    panel_padding = 14
-    panel_heights = [
-        section_height + image.height + panel_padding * 2
-        for image in resized_images
-    ]
-    canvas_width = target_width + padding * 2
-    canvas_height = (
-        title_height + sum(panel_heights) + panel_gap * (len(images) - 1) + padding
-    )
-    canvas = Image.new("RGB", (canvas_width, canvas_height), "#F2F4F8")
-    draw = ImageDraw.Draw(canvas)
-
-    try:
-        from matplotlib import font_manager
-        font_path = font_manager.findfont("DejaVu Sans")
-        title_font = ImageFont.truetype(font_path, 34)
-        section_font = ImageFont.truetype(font_path, 20)
-    except (ImportError, OSError, RuntimeError):
-        title_font = ImageFont.load_default()
-        section_font = ImageFont.load_default()
-
-    title_text = title
-    title_bounds = draw.textbbox((0, 0), title_text, font=title_font)
-    title_width = title_bounds[2] - title_bounds[0]
-    draw.text(
-        ((canvas_width - title_width) / 2, 28),
-        title_text,
-        fill="#1F2937",
-        font=title_font,
-    )
-
-    current_y = title_height
-    for (section_label, _path), image, panel_height in zip(
-        chart_files, resized_images, panel_heights
-    ):
-        panel_x0 = padding - 5
-        panel_y0 = current_y
-        panel_x1 = canvas_width - padding + 5
-        panel_y1 = current_y + panel_height
-        draw.rounded_rectangle(
-            (panel_x0, panel_y0, panel_x1, panel_y1),
-            radius=18,
-            fill="#FFFFFF",
-            outline="#D8DEE8",
-            width=2,
-        )
-        label_y = current_y + 10
-        draw.text(
-            (padding + 4, label_y),
-            section_label,
-            fill="#475569",
-            font=section_font,
-        )
-        image_y = current_y + section_height + panel_padding
-        canvas.paste(image, (padding, image_y))
-        current_y += panel_height + panel_gap
-
-    dashboard_path = graph_dir / "summary_dashboard.png"
-    canvas.save(dashboard_path, format="PNG", optimize=True)
-    for image in images:
-        image.close()
-    return dashboard_path
+    """Create aggregate charts from each agent's complete simulation summary."""
+    return create_agent_summary_charts(graph_dir, agent_summary)
 
 
 def _numbered_game_folder(output_dir: str = "game_logs") -> Path:
@@ -598,165 +313,51 @@ def _game_player_decision_metrics(game_data: dict[str, Any], player_id: str):
     return player, statistics, player_moves, turns, total_time, average_time
 
 
-def _create_game_decision_chart(
-    graph_dir: Path,
-    game_data: dict[str, Any],
-) -> Path | None:
-    """Create a per-move decision-time chart for a human-involved game."""
-    try:
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-        from matplotlib.ticker import FuncFormatter
-    except ImportError:
-        return None
-
-    history = game_data.get("history", [])
-    figure, axis = plt.subplots(figsize=(11.5, 5.4), constrained_layout=True)
-    plotted = False
-    player_names = {}
-    for player_id in ("1", "2"):
-        player = game_data.get("players", {}).get(player_id, {})
-        player_names[player_id] = player.get("agent_name", f"Player {player_id}")
-        x_values = []
-        y_values = []
-        for move_number, move in enumerate(history, start=1):
-            if str(move.get("player")) != player_id:
-                continue
-            decision_time = move.get("time_decide")
-            if decision_time is None:
-                continue
-            x_values.append(move_number)
-            y_values.append(_safe_float(decision_time))
-        if x_values:
-            axis.plot(
-                x_values,
-                y_values,
-                marker="o",
-                markersize=5,
-                linewidth=1.8,
-                label=f"Player {player_id} — {player_names[player_id]}",
-            )
-            average = sum(y_values) / len(y_values)
-            axis.axhline(average, linestyle="--", linewidth=1, alpha=0.65)
-            axis.annotate(
-                f"avg {average:.3f}s",
-                xy=(x_values[-1], average),
-                xytext=(-5, 5),
-                textcoords="offset points",
-                ha="right",
-                fontsize=8,
-            )
-            plotted = True
-
-    axis.set_title("Decision Time by Move", fontsize=14, fontweight="bold", pad=14)
-    axis.set_xlabel("Move number")
-    axis.set_ylabel("Decision time (seconds)")
-    axis.yaxis.set_major_formatter(FuncFormatter(lambda value, _position: f"{value:.3f}"))
-    axis.grid(axis="both", alpha=0.25)
-    if plotted:
-        axis.legend(loc="best", frameon=True)
-        axis.margins(x=0.04)
-    else:
-        axis.text(
-            0.5, 0.5, "No decision-time data recorded",
-            ha="center", va="center", transform=axis.transAxes,
-        )
-    chart_path = graph_dir / "decision_time_analysis.png"
-    figure.savefig(chart_path, dpi=190, bbox_inches="tight")
-    plt.close(figure)
-    return chart_path
-
-
-def _create_game_outcome_chart(
-    graph_dir: Path,
-    game_data: dict[str, Any],
-) -> Path | None:
-    """Create a single-game outcome chart from each player's perspective."""
-    try:
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-        from matplotlib.patches import Patch
-    except ImportError:
-        return None
-
+def _build_game_agent_summary(game_data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build the same aggregate chart schema for a single human-involved game."""
     result = str(game_data.get("result", "Game unfinished")).strip().lower()
     if "draw" in result:
-        outcomes = {"1": "Draw", "2": "Draw"}
+        outcomes = {"1": "draw", "2": "draw"}
     elif "player 1" in result and "win" in result:
-        outcomes = {"1": "Win", "2": "Loss"}
+        outcomes = {"1": "win", "2": "loss"}
     elif "player 2" in result and "win" in result:
-        outcomes = {"1": "Loss", "2": "Win"}
+        outcomes = {"1": "loss", "2": "win"}
     else:
-        outcomes = {"1": "Unfinished", "2": "Unfinished"}
+        outcomes = {"1": "unfinished", "2": "unfinished"}
 
-    colors = {
-        "Win": "#2E9D63",
-        "Draw": "#E3B341",
-        "Loss": "#D65353",
-        "Unfinished": "#8A94A6",
-    }
+    summaries: list[dict[str, Any]] = []
     players = game_data.get("players", {})
-    labels = [
-        f"Player {player_id} — {players.get(player_id, {}).get('agent_name', f'Player {player_id}')}"
-        for player_id in ("1", "2")
-    ]
-
-    figure, axis = plt.subplots(figsize=(11.5, 4.5))
-    for y_position, player_id in enumerate(("1", "2")):
+    for player_id in ("1", "2"):
+        player, _statistics, _moves, turns, total_time, average_time = (
+            _game_player_decision_metrics(game_data, player_id)
+        )
         outcome = outcomes[player_id]
-        axis.barh(
-            y_position,
-            1,
-            height=0.52,
-            color=colors[outcome],
-            edgecolor="white",
-            linewidth=1.2,
-        )
-        axis.text(
-            0.5,
-            y_position,
-            outcome.upper(),
-            ha="center",
-            va="center",
-            color="white",
-            fontsize=11,
-            fontweight="bold",
-        )
-
-    axis.set_yticks([0, 1], labels)
-    axis.invert_yaxis()
-    axis.set_xlim(0, 1)
-    axis.set_xticks([])
-    axis.set_title("Outcome Breakdown — Single Game", fontsize=14, fontweight="bold", pad=14)
-    axis.text(
-        0.5,
-        -0.18,
-        "Outcome is shown from each player's perspective.",
-        ha="center",
-        va="top",
-        transform=axis.transAxes,
-        fontsize=9,
-        color="#475569",
-    )
-    legend_handles = [
-        Patch(facecolor=colors[name], label=name)
-        for name in ("Win", "Draw", "Loss", "Unfinished")
-    ]
-    axis.legend(
-        handles=legend_handles,
-        frameon=False,
-        ncols=4,
-        loc="upper center",
-        bbox_to_anchor=(0.5, -0.31),
-    )
-    axis.grid(False)
-    figure.subplots_adjust(left=0.28, bottom=0.27, top=0.82)
-    chart_path = graph_dir / "outcome_breakdown.png"
-    figure.savefig(chart_path, dpi=190, bbox_inches="tight")
-    plt.close(figure)
-    return chart_path
+        completed_games = 1 if outcome != "unfinished" else 0
+        wins = 1 if outcome == "win" else 0
+        draws = 1 if outcome == "draw" else 0
+        losses = 1 if outcome == "loss" else 0
+        summaries.append({
+            "agent_id": int(player_id),
+            "agent_name": player.get(
+                "agent_name", players.get(player_id, {}).get("agent_name", f"Player {player_id}")
+            ),
+            "chart_label": (
+                f"Player {player_id} — "
+                f"{player.get('agent_name', f'Player {player_id}')}"
+            ),
+            "wins": wins,
+            "losses": losses,
+            "draws": draws,
+            "games": completed_games,
+            "score_rate_percent": (
+                100.0 * (wins + 0.5 * draws) / completed_games
+                if completed_games else None
+            ),
+            "total_moves": turns,
+            "total_decision_time_seconds": total_time,
+            "average_decision_time_seconds": average_time,
+        })
+    return summaries
 
 
 def _save_human_game_report(game_data: dict[str, Any], output_dir: str) -> Path:
@@ -820,9 +421,10 @@ def _save_human_game_report(game_data: dict[str, Any], output_dir: str) -> Path:
     # Serialize with simulation chart generation because Matplotlib keeps
     # process-global state and interrupted reports may be written in parallel.
     with _CHART_LOCK:
-        _create_game_decision_chart(graph_dir, game_data)
-        _create_game_outcome_chart(graph_dir, game_data)
-        _create_summary_dashboard(graph_dir, title="CARO GAME SUMMARY")
+        create_agent_summary_charts(
+            graph_dir,
+            _build_game_agent_summary(game_data),
+        )
 
     width = 88
     lines = [
@@ -905,9 +507,8 @@ def _save_human_game_report(game_data: dict[str, Any], output_dir: str) -> Path:
         "-" * width,
         "game_report.txt       This report",
         "move_history.csv      Complete move-by-move history",
-        "graphs/decision_time_analysis.png   Decision time for each move",
-        "graphs/outcome_breakdown.png        Outcome from each player's perspective",
-        "graphs/summary_dashboard.png        Combined outcome and decision-time charts",
+        "graphs/decision_time_analysis.png   Overall average decision time by player",
+        "graphs/outcome_breakdown.png        Match outcomes and score rate by player",
     ])
 
     (report_dir / "game_report.txt").write_text("\n".join(lines), encoding="utf-8")
@@ -972,16 +573,14 @@ def save_simulation(simulation_data: dict[str, Any], output_dir: str = "game_log
     report_dir = _numbered_simulation_folder(output_dir)
     generated_at = datetime.now().isoformat(timespec="milliseconds")
     agents = simulation_data.get("agents") or simulation_data.get("players", {})
-    match_rows, move_rows, per_match_metrics = _build_report_rows(simulation_data)
-    agent_summary = _build_agent_summary(simulation_data, match_rows)
+    match_rows, move_rows = _build_report_rows(simulation_data)
+    agent_summary = _build_agent_summary(simulation_data)
     graph_dir = report_dir / "graphs"
 
     # Matplotlib uses process-global state; serialize chart generation when two
     # interrupted simulations are exported concurrently during fast restarts.
     with _CHART_LOCK:
-        graph_paths = _create_simulation_charts(
-            simulation_data, graph_dir, agent_summary, match_rows, per_match_metrics
-        )
+        _create_simulation_charts(graph_dir, agent_summary)
 
     _write_csv(
         report_dir / "matches.csv",
@@ -1012,7 +611,6 @@ def save_simulation(simulation_data: dict[str, Any], output_dir: str = "game_log
         move_rows,
     )
 
-    scores = simulation_data.get("scores", {})
     target_games = simulation_data.get("num_games", len(match_rows))
     completed_games = simulation_data.get("completed_games", len(match_rows))
     lines = [

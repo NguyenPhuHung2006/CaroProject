@@ -25,16 +25,18 @@ from the agent search implementations.
 - Each simulation is saved to a separate numbered folder under `game_logs/`.
   It contains `simulation_report.txt`, `matches.csv`, `agent_summary.csv`,
   `move_history.csv`, and a `graphs/` folder containing:
-  - `outcome_breakdown.png`
-  - `decision_time_analysis.png` (uses spaced match-number labels to remain readable for large simulations)
-  - `summary_dashboard.png` (a combined image containing both charts above)
+  - `outcome_breakdown.png` (compact stacked wins/draws/losses plus a nearby score-rate comparison; fixed 1020 × 345 px canvas)
+  - `decision_time_analysis.png` (compact overall average decision time per move for each agent; fixed 870 × 300 px canvas)
+
+Both chart canvases remain the same size regardless of how many matches are recorded.
 - `matches.csv` uses the agent who moves first as Player 1, even when the agents
   alternate seats between matches.
 - Move-level details are always exported to `move_history.csv`; the TXT report
   contains per-match accumulated agent statistics and final board comparisons.
 - Interrupted simulation reports are prepared in a background thread so the
   interface can restart or close without waiting for chart rendering.
-- Games involving at least one human player (User vs User or User vs Agent) are saved to a numbered folder under `game_logs/`. Each folder contains `game_report.txt`, `move_history.csv`, and a `graphs/` folder with `decision_time_analysis.png`, `outcome_breakdown.png`, and `summary_dashboard.png` (the latter combines the two charts). The report shows each player’s total and average decision time; human decision time is measured from the start of their turn until they submit a valid move. Time values are displayed to three decimal places.
+- Games involving at least one human player (User vs User or User vs Agent) are saved to a numbered folder under `game_logs/`. Each folder contains `game_report.txt`, `move_history.csv`, and a `graphs/` folder with the same two compact aggregate charts. For a single game, the score-rate panel reflects that one game's result. The report shows each player’s total and average decision time; human decision time is measured from the start of their turn until they submit a valid move. Time values are displayed to three decimal places.
+- `migrate_statistics.py` rebuilds the graph images in a copied statistics directory using the CSV files beside each `graph/` or `graphs/` folder. It never modifies the original folder.
 - Agent-vs-Agent games outside Simulation retain the previous sequential TXT report format.
 
 ## Run
@@ -46,6 +48,17 @@ py main.py
 
 Reports are written to `game_logs/`. Matplotlib generates the PNG charts and is
 included in `requirements.txt`.
+
+To rebuild previously exported statistics without changing the original files:
+
+```powershell
+python migrate_statistics.py --source statistics --destination statistics_updated
+```
+
+The script copies the full source tree, updates only directories containing a
+`graph/` or `graphs/` folder when usable sibling CSV data is available, and
+removes `summary_dashboard.png` from those copied graph folders. The default
+output folder is `statistics_updated/` so the source remains untouched.
 
 ## Included agents
 
